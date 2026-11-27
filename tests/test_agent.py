@@ -140,7 +140,12 @@ def test_the_options_the_agent_runs_with(tmp_path, monkeypatch):
     assert options.cwd == folder and options.resume == "abc"
     assert options.setting_sources == []  # never a repository's own hooks
     assert options.skills == "all" and options.plugins[0]["path"] == str(agent.skills.root)
-    assert {"Bash", "Skill", "TaskStop"} <= set(options.tools)
+    assert {"Bash", "Skill", "TaskStop", "Agent"} <= set(options.tools)
+    helpers = options.agents  # deep research: parallel researchers and a fact-checker
+    assert set(helpers) == {"researcher", "fact-checker"}
+    assert {h.model for h in helpers.values()} == {"claude-sonnet-5-5"}
+    assert "mcp__alfred__read_web_page" in helpers["fact-checker"].tools
+    assert "Write" not in helpers["researcher"].tools and "Bash" not in helpers["researcher"].tools
     assert set(options.mcp_servers) == {"alfred"}  # ask_user and save_lesson
     assert options.max_budget_usd is None  # no budget, only a turn limit
     for text in ("npm test", "Likes uv", "npm ci before", "Project: portfolio"):

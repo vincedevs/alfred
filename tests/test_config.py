@@ -63,6 +63,8 @@ def test_the_github_token_stays_secret():
 
 def test_every_prompt_exists_and_they_stay_short():
     words = 0
+    for name in ("researcher", "fact-checker"):  # deep research's helpers: short too
+        assert len((PROJECT_ROOT / "prompts" / f"{name}.md").read_text().split()) < 200
     for name in ("voice", "delegate", "agent", "memory"):
         text = (PROJECT_ROOT / "prompts" / f"{name}.md").read_text()
         words += len(text.split())

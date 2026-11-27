@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from claude_agent_sdk import (
+    AgentDefinition,
     AssistantMessage,
     ClaudeAgentOptions,
     HookMatcher,
@@ -60,6 +61,7 @@ TOOLS = [
     "Skill",
     "TodoWrite",
     "TaskStop",  # stops a command run with run_in_background
+    "Agent",  # deep research's helpers (research_agents)
 ]
 MAX_AT_ONCE = 2  # enough for a Raspberry Pi's memory
 SHELL_SITES = [  # the only sites shell commands reach; web pages go through WebFetch
@@ -248,6 +250,7 @@ class Agent:
             skills="all",
             plugins=[{"type": "local", "path": str(self.skills.root)}],
             setting_sources=[],  # never a cloned repository's own settings or hooks
+            agents=research_agents(config.research_model),
             mcp_servers={
                 "alfred": alfred_server(
                     task_id,
@@ -274,6 +277,32 @@ class Agent:
             max_turns=config.agent_max_turns,
             resume=session,
         )
+
+
+def research_agents(model: str) -> dict[str, AgentDefinition]:
+    """Deep research's helpers (the deep-research skill): researchers that run in parallel,
+    and a fact-checker that sees only the claims and their sources. Their tools go past
+    permissions.py like the agent's own."""
+    files = [f"mcp__alfred__{t}" for t in ("list_documents", "search_documents", "read_document")]
+    web = ["WebSearch", "mcp__alfred__read_web_page"]
+    return {
+        "researcher": AgentDefinition(
+            description="Researches one part of a deep-research question in the user's files "
+            "and on the web; returns claims, each with its source and an exact quote.",
+            prompt=load_prompt("researcher"),
+            tools=[*files, *web, "Read"],
+            model=model,
+            maxTurns=40,
+        ),
+        "fact-checker": AgentDefinition(
+            description="Checks a research draft's claims against their sources, and looks "
+            "for what contradicts them, without seeing how the draft was made.",
+            prompt=load_prompt("fact-checker"),
+            tools=[*files, *web],
+            model=model,
+            maxTurns=30,
+        ),
+    }
 
 
 def alfred_server(
@@ -409,11 +438,13 @@ def library_tools(
         "Check an answer before you give it: every claim's citation, from the user's files "
         "(document, location, an exact quote there) or, for what they don't have, the web "
         "(url and an exact quote from that page). Fix or drop any citation it rejects and "
-        "call it again; answer only once all pass. found: false when the files don't have it.",
+        "call it again; answer only once all pass. found: false when the files don't have it. "
+        "title: a heading for its page (a research report's question), or empty.",
         {
             "type": "object",
             "properties": {
                 "answer": {"type": "string"},
+                "title": {"type": "string"},
                 "found": {"type": "boolean"},
                 "citations": {
                     "type": "array",
@@ -483,7 +514,10 @@ async def check_answer(library: Library, project: str, pages: Path | None, args:
     if pages:
         pages.mkdir(parents=True, exist_ok=True)
         page = pages / f"answer-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09d}.html"
-        page.write_text(answer_page(args["answer"], citations, library), encoding="utf-8")
+        page.write_text(
+            answer_page(args["answer"], citations, library, args.get("title") or ""),
+            encoding="utf-8",
+        )
         result["page"] = f"pages/{project}/{page.name} on the apps page"
     say = []
     if urls:

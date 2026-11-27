@@ -30,11 +30,11 @@ from alfred.audit import AuditLog
 from alfred.config import PROJECT_ROOT
 from alfred.questions import Questions, is_always, is_yes
 
-FREE_TOOLS = {"WebSearch", "WebFetch", "Skill", "TodoWrite", "TaskStop"} | {
+FREE_TOOLS = {"WebSearch", "WebFetch", "Skill", "TodoWrite", "TaskStop", "Agent"} | {
     f"mcp__alfred__{name}"
     for name in (
         "ask_user", "save_lesson",
-        "list_documents", "search_documents", "read_document", "cite_answer",
+        "list_documents", "search_documents", "read_document", "cite_answer", "read_web_page",
     )
 }  # fmt: skip
 FILE_TOOLS = {"Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit"}

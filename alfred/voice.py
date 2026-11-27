@@ -75,6 +75,7 @@ class Conversation:
         self.engine, self._woken = engine, woken
         self.transcript: list[str] = []
         self._user_spoke = asyncio.Event()
+        self._woken_at = time.monotonic()
         self._looked_up_at = -1e9
         self.llm = create_gpt_live(s.config, *background(s))
         opening, self._told, self._said = opening_messages(s.db, s.questions, s.reminders, s.health)
@@ -184,7 +185,8 @@ class Conversation:
         self.announcer.session_open = True
         self.services.db.mark_told(self._told)
         self.services.reminders.mark_said(self._said)
-        logger.info("Listening (GPT-Live session open)")
+        waited = time.monotonic() - self._woken_at  # mostly OpenAI's connection
+        logger.info(f"Listening (GPT-Live session open, {waited:.1f} s after waking)")
         self.transport.mic_input.start_forwarding()
         if self._woken and not self._has_news:
             self.llm.create_task(self._greet_unless_asked(), "greet")

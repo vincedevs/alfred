@@ -6,9 +6,9 @@ Each file becomes text with locations a citation can point to: `page 12`, `slide
 the file (pypdfium2), a page at a time; scanned pages and images are transcribed by Claude
 vision (marked scanned), after a yes for a large scan and within a daily page limit, as
 are pages with drawn diagrams; spreadsheets are read row by row; Markdown by its headings;
-Word, PowerPoint, EPUB and HTML go through MarkItDown, with the pictures in Word and
-PowerPoint files read by vision, and a deck's diagrams read from the file itself (or by
-vision, for loose drawings). Old Office formats are converted by LibreOffice first. A zip
+Word, EPUB and HTML go through MarkItDown; PowerPoint is read directly (its slides and its
+diagrams from one opening, or by vision for loose drawings); the pictures in Word and
+PowerPoint files are read by vision. Old Office formats are converted by LibreOffice first. A zip
 is unpacked into its files.
 
 The text is cut into chunks labelled with their document and location, and found two ways
@@ -79,6 +79,8 @@ TOKENS_PER_SCAN = 2000  # roughly, for a page image and its text
 SCANNED_BELOW = 30  # characters: a page with less text than this is read as an image
 DRAWN_AT_LEAST = 8  # drawn shapes and lines on a page before it may be a diagram
 DRAWN_TEXT_BELOW = 2500  # characters: a page with more is text with rules and tables
+DRAWN_AT_MOST = 2000  # drawn pieces: more is a pattern or a chart's points, and slow to check
+RULE_AT_MOST = 2.0  # points: a piece this thin is a line (a rule), not a box
 CHUNK, OVERLAP = 1500, 200  # characters
 PART_AT_MOST = 6000  # characters: longer sections are split into parts
 LINES_PER_PART = 80
@@ -739,15 +741,21 @@ class Library:
                     raise Unreadable("Alfred can't open this image.")
                 try:
                     parts = [Part("page 1", (await self._see([image]))[0], scanned=True)]
+                except asyncio.CancelledError:  # Alfred stopping: read again at the next start
+                    self._count_scans(-1)
+                    raise
                 except VisionFailed:
                     self._count_scans(-1)
                     self._set(doc.id, status="paused", note=busy_note())
                     return False
+        elif suffix == ".pptx":  # opened once: its text, then its diagrams (exact, no Claude)
+            text = await asyncio.to_thread(deck_parts, path)
+            await self._store(doc, 0, text)
+            self._set(doc.id, total=len(text), done=len(text), later=int(bool(self._vision)))
+            parts = []
         elif suffix in MARKDOWN:
             markdown = await asyncio.to_thread(to_markdown, path)
             text = sections(markdown, suffix) + (word_charts(path) if suffix == ".docx" else [])
-            if suffix == ".pptx":
-                text += (await asyncio.to_thread(slide_diagrams, path))[0]  # exact, no Claude
             await self._store(doc, 0, text)
             later = int(bool(self._vision) and suffix in (".docx", ".pptx"))
             self._set(doc.id, total=len(text), done=len(text), later=later)
@@ -807,7 +815,7 @@ class Library:
             shown = await asyncio.to_thread(slide_pictures, pdf, loose, doc.media, first)
         try:
             texts = await self._see([image for _, image in shown])
-        except VisionFailed:
+        except (VisionFailed, asyncio.CancelledError):  # read again later: not spent
             self._count_scans(-len(loose))
             raise
         return [
@@ -839,7 +847,7 @@ class Library:
             return []
         try:
             texts = await self._see([png for _, png in kept])
-        except VisionFailed:
+        except (VisionFailed, asyncio.CancelledError):  # read again later: not spent
             self._count_scans(-len(kept))
             raise
         return [Part(at, text, scanned=True) for (at, _), text in zip(kept, texts, strict=True)]
@@ -884,6 +892,9 @@ class Library:
                     return False
                 try:
                     seen = iter(await self._see(images)) if images else iter(())
+                except asyncio.CancelledError:  # Alfred stopping: this step again next start
+                    self._count_scans(-len(images))
+                    raise
                 except VisionFailed:  # this step again later; its scans aren't spent
                     self._count_scans(-len(images))
                     self._set(doc.id, status="paused", note=busy_note())
@@ -1439,6 +1450,73 @@ def open_deck(path: Path):
     return Presentation(path)
 
 
+def deck_parts(path: Path) -> list[Part]:
+    """A deck's slides and diagrams, from one opening of it (a large deck takes a while)."""
+    deck = open_deck(path)
+    return sections(deck_text(deck), ".pptx") + slide_diagrams(deck)[0]
+
+
+def deck_text(deck) -> str:
+    """A deck as Markdown, slide by slide: its title as a heading, the text, tables and
+    charts' figures in reading order (top to bottom, then left to right; into groups),
+    pictures' descriptions, and the speaker notes."""
+    lines = []
+    for number, slide in enumerate(deck.slides, start=1):
+        lines.append(f"<!-- Slide number: {number} -->")
+        title = slide.shapes.title
+        lines += [t for shape in reading_order(slide.shapes) for t in shape_text(shape, title)]
+        notes = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
+        if notes is not None and notes.text.strip():
+            lines += ["### Notes:", notes.text.strip()]
+    return "\n\n".join(lines)
+
+
+def reading_order(shapes) -> list:
+    return sorted(shapes, key=lambda s: (s.top if s.top is not None else -1, s.left or 0))
+
+
+def shape_text(shape, title):
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+        for inner in reading_order(shape.shapes):
+            yield from shape_text(inner, title)
+    elif shape.has_chart:
+        yield chart_text(shape.chart)
+    elif shape.shape_type == MSO_SHAPE_TYPE.TABLE:
+        yield markdown_table([[cell.text for cell in row.cells] for row in shape.table.rows])
+    elif shape.has_text_frame and (text := shape.text.strip()):
+        yield f"# {text}" if title is not None and shape.shape_id == title.shape_id else text
+    elif described := shape._element.xpath("./*[1]/p:cNvPr/@descr"):  # a picture's alt text
+        yield f"[picture: {' '.join(described[0].split())}]"
+
+
+def chart_text(chart) -> str:
+    """A chart's figures as a table: each category, then each series' value for it."""
+    try:
+        heading = "### Chart" + (
+            f": {chart.chart_title.text_frame.text}"
+            if chart.has_title and chart.chart_title.has_text_frame
+            else ""
+        )
+        series = list(chart.series)
+        values = [list(s.values) for s in series]
+        rows = [["Category", *(s.name for s in series)]]
+        for i, category in enumerate(chart.plots[0].categories):
+            rows.append([str(category), *(str(v[i]) if i < len(v) else "" for v in values)])
+        return f"{heading}\n\n{markdown_table(rows)}"
+    except Exception:  # a kind of chart python-pptx can't read
+        return "[a chart that couldn't be read]"
+
+
+def markdown_table(rows: list[list[str]]) -> str:
+    cells = [[" ".join(str(c).split()).replace("|", "\\|") for c in row] for row in rows]
+    if not cells:
+        return ""
+    lines = ["| " + " | ".join(row) + " |" for row in cells]
+    return "\n".join([lines[0], "|" + "---|" * len(cells[0]), *lines[1:]])
+
+
 def pictures_in(path: Path, suffix: str, deck=None) -> list[tuple[str, bytes]]:
     """The pictures in a PowerPoint file (`deck`, if it's open already), slide by slide
     ("slide 4, picture 2"), or in a Word file ("picture 3"; small ones there are icons and
@@ -1715,11 +1793,53 @@ def drawn(page, width: float, height: float) -> bool:
         or bounds[2] - bounds[0] >= width / 10  # a line or an arrow: thin but long
         or bounds[3] - bounds[1] >= height / 10
     ]
-    if len(pieces) < DRAWN_AT_LEAST:
-        return False
+    if len(pieces) < DRAWN_AT_LEAST or len(pieces) > DRAWN_AT_MOST:
+        return False  # too few for a diagram; thousands: a chart's points or a pattern
     left, bottom = min(b[0] for b in pieces), min(b[1] for b in pieces)
     right, top = max(b[2] for b in pieces), max(b[3] for b in pieces)
-    return (right - left) * (top - bottom) >= width * height / 4
+    spread = (right - left) * (top - bottom) >= width * height / 4
+    return spread and not ruled(pieces, right - left, top - bottom)
+
+
+def ruled(pieces: list, width: float, height: float) -> bool:
+    """A table's rules and cells, not a diagram: nearly every piece is part of a line
+    running across most of the drawing (or a shaded row), or a cell touching the next one;
+    a diagram's boxes stand apart, joined by short lines."""
+    across: dict[int, float] = {}  # how much of each line's height is drawn, row by row
+    down: dict[int, float] = {}
+    for left, bottom, right, top in pieces:
+        if top - bottom <= RULE_AT_MOST:
+            across[round(bottom)] = across.get(round(bottom), 0) + right - left
+        elif right - left <= RULE_AT_MOST:
+            down[round(left)] = down.get(round(left), 0) + top - bottom
+    rows = {y for y, drawn_ in across.items() if drawn_ >= width / 2}
+    columns = {x for x, drawn_ in down.items() if drawn_ >= height / 2}
+
+    def in_table(piece) -> bool:
+        left, bottom, right, top = piece
+        if top - bottom <= RULE_AT_MOST:
+            return round(bottom) in rows
+        if right - left <= RULE_AT_MOST:
+            return round(left) in columns
+        return right - left >= width * 0.9 or any(
+            other is not piece and touching(piece, other) for other in pieces
+        )
+
+    lines = len(rows) + len(columns)
+    cells = sum(map(in_table, pieces))
+    return cells >= len(pieces) * 0.8 and (lines >= 3 or cells >= DRAWN_AT_LEAST)
+
+
+def touching(a, b) -> bool:
+    """Two boxes side by side or one above the other, sharing an edge (table cells)."""
+    near = RULE_AT_MOST
+    beside = (abs(a[2] - b[0]) <= near or abs(b[2] - a[0]) <= near) and min(a[3], b[3]) - max(
+        a[1], b[1]
+    ) > 0.5 * min(a[3] - a[1], b[3] - b[1])
+    stacked = (abs(a[3] - b[1]) <= near or abs(b[3] - a[1]) <= near) and min(a[2], b[2]) - max(
+        a[0], b[0]
+    ) > 0.5 * min(a[2] - a[0], b[2] - b[0])
+    return beside or stacked
 
 
 def to_markdown(path: Path) -> str:
@@ -1837,8 +1957,9 @@ def loosely_in(quote: str, text: str) -> bool:
     return False
 
 
-def answer_page(answer: str, citations: list[dict], library: Library) -> str:
-    """The full answer for the apps page: each quote, linked to the file at its page."""
+def answer_page(answer: str, citations: list[dict], library: Library, title: str = "") -> str:
+    """The full answer (or a research report) for the apps page: each quote, linked to the
+    file at its page or to the web page."""
     from html import escape
 
     items = []
@@ -1861,16 +1982,20 @@ def answer_page(answer: str, citations: list[dict], library: Library) -> str:
             f"<li><blockquote>{escape(str(c.get('quote', '')))}</blockquote>{source}{scanned}</li>"
         )
     when = time.strftime("%d %b %Y, %H:%M")
+    web, files = any(c.get("url") for c in citations), any(not c.get("url") for c in citations)
+    sources = "your files and the web" if web and files else "the web" if web else "your files"
+    checked = "the page or file" if web and files else "the page" if web else "the file"
     return (
         "<!doctype html><html lang=en><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width, initial-scale=1'>"
-        f"<title>{escape(short(answer))}</title><link rel=stylesheet href='/static/alfred.css'>"
+        f"<title>{escape(short(title or answer))}</title>"
+        "<link rel=stylesheet href='/static/alfred.css'>"
         "<link rel=icon type='image/svg+xml' href='/static/alfred-logo.svg'>"
         "<header class=bar><a class=mark href='/'><img src='/static/alfred-logo.svg' alt=''>"
         "Alfred</a><nav><a href='/'>What he built</a><a href='/library'>Library</a></nav>"
         "</header><main class=answer>"
-        f"<h1>Answer</h1><p class=lead>From your files, {when}. Every quote below was "
-        "checked against the file before Alfred said it.</p>"
+        f"<h1>{escape(title) or 'Answer'}</h1><p class=lead>From {sources}, {when}. Every "
+        f"quote below was checked against {checked} before Alfred said it.</p>"
         f"<div class='sheet said'>{escape(answer).replace(chr(10), '<br>')}</div>"
         f"<h2>Sources</h2><ol class=sources>{''.join(items)}</ol>"
         "<p class=signature>At your service.</p></main>"

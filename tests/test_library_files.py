@@ -465,6 +465,10 @@ def test_pictures_claude_cant_read_now_wait_for_later(tmp_path, monkeypatch):
         assert len(calls) == 2  # tried once more
         after = await ready(library, "b.txt", b"Still reading files")  # the worker lives on
         assert after.status == "ready" and await library.search("alpha sales")
+        for _ in range(300):  # its retry (after the next file) settles the same way
+            if library.get(doc.id).later == 1 and library.scans_left() == 50:
+                break
+            await asyncio.sleep(0.02)
         assert library.get(doc.id).later == 1 and library.scans_left() == 50  # not spent
         await library.stop()
 
@@ -756,5 +760,96 @@ def test_a_diagram_drawn_in_a_pdf_goes_to_claude_a_ruled_page_doesnt(tmp_path):
         assert "page 1, picture" in locations and "page 2, picture" not in locations
         assert len(seen) == 1
         await library.stop()
+
+    asyncio.run(main())
+
+
+def test_a_deck_is_read_whole_from_one_opening(tmp_path, monkeypatch):
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide.shapes.title.text = "Sales by region"
+    table = slide.shapes.add_table(2, 2, Inches(1), Inches(1.5), Inches(4), Inches(1)).table
+    for i, row in enumerate([["Region", "Sales"], ["Mindanao", "80"]]):
+        for j, value in enumerate(row):
+            table.cell(i, j).text = value
+    chart = CategoryChartData()
+    chart.categories = ["Q1", "Q2"]
+    chart.add_series("Wind", (3.5, 4.2))
+    slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(5), Inches(1.5), Inches(4), Inches(3), chart
+    )
+    group = slide.shapes.add_group_shape()
+    group.shapes.add_textbox(Inches(1), Inches(5), Inches(2), Inches(1)).text = "Typhoon season"
+    slide.notes_slide.notes_text_frame.text = "Mention the delay"
+    deck.save(tmp_path / "d.pptx")
+    opened = []
+    real = library_module.open_deck
+    monkeypatch.setattr(library_module, "open_deck", lambda p: opened.append(p) or real(p))
+
+    async def body(library):
+        doc = await ready(library, "d.pptx", (tmp_path / "d.pptx").read_bytes())
+        text = library.read(doc.id, "slide 1")["text"]
+        for said in ("# Sales by region", "| Mindanao | 80 |", "| Q2 | 4.2 |",
+                     "Typhoon season", "Mention the delay"):  # fmt: skip
+            assert said in text
+        assert len(opened) == 1  # its text and its diagrams, from one opening
+
+    asyncio.run(with_library(tmp_path, body))
+
+
+async def with_library(tmp_path, body):
+    library = Library(tmp_path / "library", None, Limits(max_mb=5))
+    library.start()
+    try:
+        await body(library)
+    finally:
+        await library.stop()
+
+
+def test_a_ruled_table_isnt_taken_for_a_diagram(tmp_path):
+    from alfred.library import pdf_pages
+
+    pdf = FPDF()
+    pdf.set_font("Helvetica", size=10)
+    pdf.add_page()  # a table of cells, each with its border
+    for row in range(6):
+        for column in range(4):
+            pdf.set_xy(20 + 40 * column, 30 + 12 * row)
+            pdf.cell(40, 12, f"r{row} c{column}", border=1)
+    pdf.add_page()  # a table ruled with lines across and down
+    for row in range(7):
+        pdf.line(20, 30 + 12 * row, 180, 30 + 12 * row)
+    for column in range(5):
+        pdf.line(20 + 40 * column, 30, 20 + 40 * column, 102)
+    pdf.text(25, 40, "Region   Sales   Wind   Solar   Hydro   Total")
+    pdf.add_page()  # a flowchart: boxes apart, joined by short lines
+    for n in range(4):
+        pdf.rect(20, 40 + 50 * n, 60, 25)
+        pdf.rect(120, 40 + 50 * n, 60, 25)
+        pdf.text(30, 55 + 50 * n, f"Step {n}")
+        if n:
+            pdf.line(50, 15 + 50 * n, 50, 40 + 50 * n)
+    (tmp_path / "t.pdf").write_bytes(bytes(pdf.output()))
+    pages = pdf_pages(tmp_path / "t.pdf", 0, 3, tmp_path)
+    assert [image is not None for _, image in pages] == [False, False, True]
+
+
+def test_scans_cut_off_by_stopping_arent_spent(tmp_path):
+    started = asyncio.Event()
+
+    async def vision(images):
+        started.set()
+        await asyncio.sleep(3600)  # Alfred stops while Claude reads it
+
+    async def main():
+        library = Library(tmp_path / "library", vision, Limits(max_mb=5, daily_pages=50))
+        library.start()
+        library.add("scan.png", scan(tmp_path / "s.png", (900, 600)).read_bytes())
+        await asyncio.wait_for(started.wait(), 10)
+        await library.stop()
+        assert library.scans_left() == 50  # read again, and counted, at the next start
 
     asyncio.run(main())

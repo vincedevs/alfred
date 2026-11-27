@@ -31,3 +31,10 @@ def test_silence_isnt_speaking(monkeypatch):
     engine.play(np.full(160, 3000, dtype=np.int16).tobytes())  # 10 ms of sound
     engine._on_audio(mic, out, 160, None, None)
     assert engine.speaking
+
+
+def test_what_is_held_back_fits_gpt_lives_burst():
+    from alfred.audio import BLOCK_SAMPLES, MIC_QUEUE_BLOCKS
+
+    held = MIC_QUEUE_BLOCKS * BLOCK_SAMPLES / SAMPLE_RATE  # sent at once when it opens
+    assert 3 <= held < 5  # GPT-Live drops a burst of more than 5 s

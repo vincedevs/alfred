@@ -51,6 +51,12 @@ def test_a_web_fact_is_checked_and_marked(run, tmp_path, monkeypatch):  # noqa: 
         assert len(answer_pages) == 2  # two answers never share a page
         page = answer_pages[0].read_text()
         assert "(from the web)" in page and page.index("Lease.pdf") < page.index("bank.example")
+        assert "From your files and the web" in page and "<h1>Answer</h1>" in page
+        report = await call(
+            "cite_answer", answer="Caps are 3%.", title="Late-payment caps", citations=[web]
+        )
+        text = (pages / report["page"].split()[0].rsplit("/", 1)[1]).read_text()
+        assert "<h1>Late-payment caps</h1>" in text and "From the web," in text
         wrong = await call("cite_answer", answer="5%.", citations=[web | {"quote": "caps at 5%"}])
         assert wrong["fix"][0]["problem"] == "the quote isn't on that page"
         down = await call("cite_answer", answer="3%.", citations=[web | {"url": "https://down"}])

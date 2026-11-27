@@ -40,7 +40,8 @@ def delegate_tools(
 ) -> list:
     async def do_task(params: FunctionCallParams, request: str, project: str = ""):
         """Hand work to the agent: anything beyond a quick web search. It can read, write
-        and run code, use git and GitHub, research, make files and pages, and learn skills.
+        and run code, use git and GitHub, do deep research (minutes, with a checked report),
+        make files and pages, and learn skills.
         Quick tasks return the answer; longer ones keep running and are announced when done.
         Not for reminders, memory, apps, skills, music, calendar or email: their own tools
         are much faster.

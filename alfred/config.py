@@ -28,6 +28,7 @@ class Config:
     delegate_model: str = "gpt-6-luna"  # runs GPT-Live's tool calls and web searches
     voice: str | None = None  # GPT-Live's voice; None lets OpenAI pick
     agent_model: str = "claude-haiku-5-5"  # the agent that does the work
+    research_model: str = "claude-sonnet-5-5"  # deep research's helpers and fact-checker
     agent_max_turns: int = 200  # a safety stop for work that goes round in circles
     vision_model: str = ""  # reads scanned pages and images; empty: the agent's model
     library_max_mb: float = 4096.0  # the largest file the library takes
@@ -110,6 +111,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         delegate_model=env.get("ALFRED_DELEGATE_MODEL") or d.delegate_model,
         voice=env.get("ALFRED_VOICE") or None,
         agent_model=env.get("ALFRED_AGENT_MODEL") or d.agent_model,
+        research_model=env.get("ALFRED_RESEARCH_MODEL") or d.research_model,
         agent_max_turns=int(_number(env, "ALFRED_AGENT_MAX_TURNS", d.agent_max_turns, 1, 10_000)),
         vision_model=env.get("ALFRED_VISION_MODEL") or d.vision_model,
         library_max_mb=_number(env, "ALFRED_LIBRARY_MAX_MB", d.library_max_mb, 1, 20_000),

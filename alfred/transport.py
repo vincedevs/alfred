@@ -45,8 +45,9 @@ class EngineTransport(BaseTransport):
 class _MicInput(BaseInputTransport):
     """Moves clean microphone audio from the engine into the pipeline.
 
-    Audio is held back until the GPT-Live session is open, then sent in order,
-    so "Hey Alfred, what's the weather?" works in one breath."""
+    Audio is held back until the GPT-Live session is open, then sent in order (the
+    last 4 s at most: GPT-Live drops a longer burst), so "Hey Alfred, what's the
+    weather?" works in one breath."""
 
     def __init__(self, engine: AudioEngine, params: TransportParams):
         super().__init__(params)

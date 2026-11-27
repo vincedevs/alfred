@@ -24,6 +24,10 @@ saves it (after asking) and uses it next time.
 - Drop files, a folder or a zip at `http://<pi>:8080/library`, then: "What's the notice period in my lease?"
   "What were total sales in March?" He answers with the page, and puts the full answer,
   with quotes, on the apps page. Every quote is checked against the file first.
+- "Research which solar batteries suit a house in Davao." "Double-check that against my
+  quotes." Deep research: helpers look into each part at once, in your files and on the
+  web, a fact-checker tests the claims, and the report, every quote checked, is on the
+  apps page. He starts one himself when a question needs it; it takes a few minutes.
 - "Play some lo-fi." "Skip this." "Louder." "What's playing?" (Spotify, once connected)
 - "What's on my calendar tomorrow?" "Any new email from Maria?" "Read it to me." (Google,
   once connected; he only reads)
@@ -133,7 +137,8 @@ Latency and turn-taking are measured with fd-benchmark: [docs/benchmarking.md](d
 
 ## Costs and privacy
 
-Talking costs about $0.05 a minute (OpenAI). The agent's tasks are billed by Claude; each
+Talking costs about $0.05 a minute (OpenAI). The agent's tasks are billed by Claude (deep
+research uses Sonnet, `ALFRED_RESEARCH_MODEL`, and many calls: it counts most); each
 one's cost is in the log. Nothing is sent before "Hey Alfred", except when he speaks up
 about a task. Scanned pages and images in the library are read by Claude (about 2,000
 tokens a page; he asks before a scan of over 10,000 pages, and reads at most 20,000 a

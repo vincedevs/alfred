@@ -16,7 +16,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   daily scan limit are noted on the file.
 - **Diagrams are read:** a PowerPoint flowchart's joined shapes and SmartArt come straight
   from the file; loose drawings are shown to Claude as the slide; PDF pages with drawn
-  diagrams are shown to Claude as the page.
+  diagrams are shown to Claude as the page (a table drawn with lines or cells isn't taken
+  for one). A deck is opened once for its text and diagrams, which a large one notices.
 - **Markdown is split by its headings,** so a passage is cited by its section.
 - **Old Office files** (`.doc`, `.ppt`, `.rtf`, OpenDocument) are converted by LibreOffice
   and cited by their own name.
@@ -55,6 +56,12 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - **Room for a big library:** files up to 4 GB (Word and PowerPoint up to 2 GB), zips of
   up to 50,000 files, and Claude reads up to 20,000 scanned pages and pictures a day,
   asking first only past 10,000 in one file.
+- **Deep research:** for a question that needs several sources or a careful check (or
+  "research…"), the agent splits it into parts, researchers look into each at once in
+  your files and on the web (Sonnet 5.5, `ALFRED_RESEARCH_MODEL`), a fact-checker that
+  sees only the claims and their sources tests them, and the report goes on the apps page
+  with every quote checked. He says the outcome in a few sentences; he starts one himself
+  when a question needs it. The `deep-research` skill holds the method.
 - **Clear the library** on the library page. Library actions now need a header only that
   page sends, so another website can't clear, delete or upload.
 - **`./setup.sh`** installs everything Alfred needs, on the Pi or a Mac.
@@ -79,6 +86,7 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   around it and saving wrong lessons.
 - **No "[breath]" in the transcript:** sounds GPT-Live notes are left out.
 - Two files finishing together no longer fail saving their meaning vectors.
+- Reading a web page to quote it no longer stops to ask your permission.
 - **"Go to sleep" is instant and reliable:** his "Goodnight, sir." now ends the
   conversation as soon as it has played; before, it needed a round trip through the
   delegate, which GPT-Live often skipped, so he stayed awake. The `sleep` tool is gone.

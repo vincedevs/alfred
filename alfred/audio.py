@@ -29,7 +29,9 @@ from loguru import logger
 
 SAMPLE_RATE = 16_000
 BLOCK_SAMPLES = 160  # 10 ms, the frame size WebRTC processing requires
-MIC_QUEUE_BLOCKS = 500  # 5 s; holds what you say while a session is still connecting
+# What you say while a session is still connecting: 4 s, sent at once when it opens.
+# GPT-Live takes a burst of at most 5 s (then 1.2x real time); more is dropped there.
+MIC_QUEUE_BLOCKS = 400
 # Ask the device for small buffers: every 10 ms of input buffering delays barge-in.
 # The device may pick more; the actual value is logged at startup.
 REQUESTED_LATENCY_SECONDS = 0.02

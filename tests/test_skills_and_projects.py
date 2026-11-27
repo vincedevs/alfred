@@ -12,7 +12,7 @@ def commits(root):
     return out.stdout.strip().splitlines()
 
 
-STARTERS = ["answering-from-documents", "writing-skills"]
+STARTERS = ["answering-from-documents", "deep-research", "writing-skills"]
 
 
 def test_skills_start_with_the_starter_skills(tmp_path):
@@ -20,7 +20,8 @@ def test_skills_start_with_the_starter_skills(tmp_path):
     manifest = json.loads((skills.root / ".claude-plugin" / "plugin.json").read_text())
     assert manifest["name"] == "alfred"
     assert [s["name"] for s in skills.list()] == STARTERS
-    assert "teaches you" in skills.list()[1]["use_when"]
+    assert "teaches you" in skills.list()[2]["use_when"]
+    assert "research" in skills.list()[1]["use_when"]
     assert len(commits(skills.root)) == 1
     Skills(skills.root)  # opening it again changes nothing
     assert len(commits(skills.root)) == 1
@@ -28,13 +29,15 @@ def test_skills_start_with_the_starter_skills(tmp_path):
 
 def test_a_new_starter_skill_reaches_an_existing_install_once(tmp_path):
     skills = Skills(tmp_path / "skills")
-    (skills.root / ".claude-plugin" / "starters.json").write_text('["writing-skills"]')
+    (skills.root / ".claude-plugin" / "starters.json").write_text(
+        '["deep-research", "writing-skills"]'
+    )
     assert skills.remove("answering-from-documents")  # as if it came in a later version
     Skills(skills.root)
     assert [s["name"] for s in skills.list()] == STARTERS  # added
     assert skills.remove("answering-from-documents")
     Skills(skills.root)
-    assert [s["name"] for s in skills.list()] == ["writing-skills"]  # forgotten stays so
+    assert [s["name"] for s in skills.list()] == STARTERS[1:]  # forgotten stays so
 
 
 def test_new_and_forgotten_skills_are_commits(tmp_path):
