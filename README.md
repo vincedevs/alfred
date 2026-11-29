@@ -143,5 +143,8 @@ one's cost is in the log. Nothing is sent before "Hey Alfred", except when he sp
 about a task. Scanned pages and images in the library are read by Claude (about 2,000
 tokens a page; he asks before a scan of over 10,000 pages, and reads at most 20,000 a
 day); text PDFs and Office files are read on the Pi. For meaning search, the text of every file goes
-to OpenAI to be embedded (about $1 per 10,000 pages, once). Your voice goes to OpenAI and the agent's work to Claude; everything he keeps
-stays in `~/.alfred`.
+to OpenAI to be embedded (about $1 per 10,000 pages, once). With re-ranking on
+(`ALFRED_RERANK_MODEL`, off by default), each search's question and candidate passages
+also go to Voyage (the first 200 million tokens are free, then about $1 a month at 50
+questions a day). Your voice goes to OpenAI and the agent's work to Claude; everything
+he keeps stays in `~/.alfred`.

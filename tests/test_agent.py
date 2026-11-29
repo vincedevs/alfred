@@ -145,6 +145,7 @@ def test_the_options_the_agent_runs_with(tmp_path, monkeypatch):
     assert set(helpers) == {"researcher", "fact-checker"}
     assert {h.model for h in helpers.values()} == {"claude-sonnet-5-5"}
     assert "mcp__alfred__read_web_page" in helpers["fact-checker"].tools
+    assert "mcp__alfred__find_in_documents" in helpers["researcher"].tools
     assert "Write" not in helpers["researcher"].tools and "Bash" not in helpers["researcher"].tools
     assert set(options.mcp_servers) == {"alfred"}  # ask_user and save_lesson
     assert options.max_budget_usd is None  # no budget, only a turn limit

@@ -14,6 +14,7 @@ SECRET_SETTINGS = (
     "openai_api_key",
     "github_token",
     "google_client_secret",
+    "voyage_api_key",
 )  # never logged or printed
 
 
@@ -38,6 +39,8 @@ class Config:
     vision_per_call: int = 8  # pictures in one Claude call
     vision_at_once: int = 4  # Claude calls at once; more is faster, if your plan allows
     embedding_model: str = "text-embedding-3-large"  # the library's meaning search
+    rerank_model: str = ""  # a Voyage re-ranker ("rerank-3-lite") for search; empty: off
+    voyage_api_key: str = field(default="", repr=False)
     github_token: str | None = field(default=None, repr=False)  # for git and gh
     wakeword_dir: Path = PROJECT_ROOT / "models"
     wake_threshold: float = 0.5
@@ -123,6 +126,8 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         vision_per_call=int(_number(env, "ALFRED_VISION_PER_CALL", d.vision_per_call, 1, 20)),
         vision_at_once=int(_number(env, "ALFRED_VISION_AT_ONCE", d.vision_at_once, 1, 16)),
         embedding_model=env.get("ALFRED_EMBEDDING_MODEL") or d.embedding_model,
+        rerank_model=(env.get("ALFRED_RERANK_MODEL") or "").strip(),
+        voyage_api_key=(env.get("VOYAGE_API_KEY") or "").strip(),
         github_token=(env.get("ALFRED_GITHUB_TOKEN") or "").strip() or None,
         wakeword_dir=Path(env.get("ALFRED_WAKEWORD_DIR") or d.wakeword_dir),
         wake_threshold=_number(env, "ALFRED_WAKE_THRESHOLD", d.wake_threshold, 0.0, 1.0),

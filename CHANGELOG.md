@@ -62,6 +62,15 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   sees only the claims and their sources tests them, and the report goes on the apps page
   with every quote checked. He says the outcome in a few sentences; he starts one himself
   when a question needs it. The `deep-research` skill holds the method.
+- **Every occurrence, not just the best matches:** the agent's new `find_in_documents`
+  lists every place a word, phrase or pattern appears in your files (scans and slides
+  too), with how many: for "every…", "which files…", "how many times…" and exact codes
+  like `INV-2025-0042`. A pattern gets 10 seconds at most.
+- **Taglish questions search better:** the search is written in English, and your own
+  words, names and numbers are searched as you said them too.
+- **Re-ranking (optional):** with `ALFRED_RERANK_MODEL=rerank-3-lite` and a Voyage key,
+  search results are re-ordered by a re-ranker before they're used; if it's slow or down,
+  search carries on without it. Off by default.
 - **Clear the library** on the library page. Library actions now need a header only that
   page sends, so another website can't clear, delete or upload.
 - **`./setup.sh`** installs everything Alfred needs, on the Pi or a Mac.

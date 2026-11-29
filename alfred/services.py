@@ -13,7 +13,14 @@ from alfred.config import Config
 from alfred.db import Database
 from alfred.google import Google
 from alfred.health import Health
-from alfred.library import Library, Limits, claude_describer, claude_vision, openai_embedder
+from alfred.library import (
+    Library,
+    Limits,
+    claude_describer,
+    claude_vision,
+    openai_embedder,
+    voyage_reranker,
+)
 from alfred.memory import Memory
 from alfred.music import Music
 from alfred.projects import Projects
@@ -61,6 +68,7 @@ class Services:
             openai_embedder(config.openai_api_key, config.embedding_model),
             config.embedding_model,
             claude_describer(config.agent_model),
+            reranker(config),
         )
         library.start()
         web = start_web(projects, apps, config.web_port, library)
@@ -96,6 +104,17 @@ class Services:
         return bool(
             self.db.untold_results() or self.questions.waiting() or self.reminders.new_due()
         )
+
+
+def reranker(config: Config):
+    """The re-ranker, when ALFRED_RERANK_MODEL and its key are set; else None (off)."""
+    if not config.rerank_model:
+        return None
+    if not config.voyage_api_key:
+        logger.warning("ALFRED_RERANK_MODEL is set but VOYAGE_API_KEY isn't: re-ranking is off")
+        return None
+    logger.info(f"Search re-ranks with {config.rerank_model}")
+    return voyage_reranker(config.voyage_api_key, config.rerank_model)
 
 
 def connected(provider, config: Config, health: Health) -> Account | None:

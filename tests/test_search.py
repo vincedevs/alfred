@@ -1,0 +1,155 @@
+"""Search beyond the merged ranking: the re-ranker (on or off), the user's own words next to
+the English query, and find_in_documents, which lists every occurrence."""
+
+import asyncio
+import json
+
+import pytest
+from test_library import fake_embedder, fake_vision, pdf_bytes, ready  # noqa: F401
+
+from alfred import library as library_module
+from alfred.config import SECRET_SETTINGS, load_config
+from alfred.library import Library, Limits
+from alfred.services import reranker
+
+NOTES = [
+    "Mindanao wind farm: INV-2025-0042 paid in March. Luzon solar: INV-2025-0043 pending.",
+    "Site visit to Mindanao on 12 May. The Mindanao team asked for spare blades.",
+    "Budget review: the deposit is held until the final inspection.",
+]
+
+
+def make(tmp_path, reranker=None) -> Library:
+    return Library(tmp_path / "library", fake_vision, Limits(max_mb=5), fake_embedder, "fake",
+                   reranker=reranker)  # fmt: skip
+
+
+def with_library(tmp_path, body, reranker=None):
+    async def main():
+        library = make(tmp_path, reranker)
+        library.start()
+        try:
+            await body(library)
+        finally:
+            await library.stop()
+
+    asyncio.run(main())
+
+
+def test_the_reranker_decides_the_order(tmp_path):
+    asked = []
+
+    async def rerank(query, passages):
+        asked.append((query, passages))
+        return [1.0 if "Budget review" in p else 0.0 for p in passages]  # the last page first
+
+    async def body(library):
+        await ready(library, "notes.pdf", pdf_bytes(tmp_path, NOTES))
+        found = await library.search("Mindanao deposit")
+        assert found[0]["location"] == "page 3" and len(asked) == 1
+        query, passages = asked[0]
+        assert query == "Mindanao deposit" and passages[0].startswith("notes.pdf › page")
+
+    with_library(tmp_path, body, rerank)
+
+
+@pytest.mark.parametrize("problem", ["slow", "error", "wrong count"])
+def test_search_never_breaks_or_waits_long_on_the_reranker(tmp_path, monkeypatch, problem):
+    monkeypatch.setattr(library_module, "RERANK_SECONDS", 0.1)
+
+    async def rerank(query, passages):
+        if problem == "slow":
+            await asyncio.sleep(5)
+        if problem == "error":
+            raise RuntimeError("HTTP 429")
+        return [1.0]
+
+    async def body(library):
+        await ready(library, "notes.pdf", pdf_bytes(tmp_path, NOTES))
+        merged = await make_plain(tmp_path).search("Mindanao blades")
+        assert await library.search("Mindanao blades") == merged  # the merged order stands
+
+    with_library(tmp_path, body, rerank)
+
+
+def make_plain(tmp_path) -> Library:
+    """The same library without a re-ranker (it reads the same database)."""
+    return Library(tmp_path / "library", fake_vision, Limits(max_mb=5), fake_embedder, "fake")
+
+
+def test_the_users_own_words_are_searched_by_keyword_too(tmp_path):
+    async def body(library):
+        await ready(library, "notes.pdf", pdf_bytes(tmp_path, NOTES))
+        searched = []
+        real = library._by_keyword
+        library._by_keyword = lambda text, doc: searched.append(text) or real(text, doc)
+        found = await library.search("payment", words="INV-2025-0042")  # as they said it
+        assert found[0]["location"] == "page 1" and "INV-2025-0042" in searched[0]
+
+    with_library(tmp_path, body)
+
+
+def test_every_occurrence_is_found_with_its_place(tmp_path, monkeypatch):
+    async def body(library):
+        await ready(library, "notes.pdf", pdf_bytes(tmp_path, NOTES))
+        found = library.find_text("mindanao")  # any case
+        assert found["found"] == 3 and {h["location"] for h in found["hits"]} == {
+            "page 1",
+            "page 2",
+        }
+        assert "Mindanao wind farm" in found["hits"][0]["text"]
+        codes = library.find_text(r"INV-\d{4}-\d+", is_pattern=True)
+        assert codes["found"] == 2 and "INV-2025-0043" in codes["hits"][1]["text"]
+        assert library.find_text("blades", document="notes.pdf")["found"] == 1
+        assert library.find_text("Cebu")["found"] == 0
+        monkeypatch.setattr(library_module, "FOUND_AT_MOST", 1)
+        capped = library.find_text("Mindanao")
+        assert len(capped["hits"]) == 1 and capped["listed"] == "the first 1 of 3"
+
+    with_library(tmp_path, body)
+
+
+def test_a_bad_or_runaway_pattern_is_refused_or_stopped(tmp_path, monkeypatch):
+    async def body(library):
+        await ready(library, "slow.txt", ("a" * 5000 + "!").encode())
+        assert "isn't valid" in library.find_text("(unclosed", is_pattern=True)["error"]
+        assert "1 to 200" in library.find_text("x" * 201)["error"]
+        assert "no document" in library.find_text("a", document="nothing.pdf")["error"]
+        monkeypatch.setattr(library_module, "FIND_SECONDS", 0.2)
+        stopped = library.find_text(r"(a+)+$", is_pattern=True)  # backtracks for ever
+        assert "stopped" in stopped
+
+    with_library(tmp_path, body)
+
+
+def test_the_reranker_is_a_setting(monkeypatch):
+    off = load_config({"OPENAI_API_KEY": "sk-x"})
+    assert off.rerank_model == "" and reranker(off) is None
+    no_key = load_config({"OPENAI_API_KEY": "sk-x", "ALFRED_RERANK_MODEL": "rerank-3-lite"})
+    assert reranker(no_key) is None  # needs its key
+    on = load_config({"OPENAI_API_KEY": "sk-x", "ALFRED_RERANK_MODEL": "rerank-3-lite",
+                      "VOYAGE_API_KEY": "pa-secret"})  # fmt: skip
+    assert reranker(on) is not None
+    assert "voyage_api_key" in SECRET_SETTINGS and "pa-secret" not in repr(on)
+
+
+def test_voyage_is_asked_the_documented_way(monkeypatch):
+    import httpx
+
+    sent = {}
+
+    def answer(request):
+        sent.update(url=str(request.url), auth=request.headers["Authorization"])
+        sent["body"] = request.read().decode()
+        scored = [{"index": 1, "relevance_score": 0.9}, {"index": 0, "relevance_score": 0.2}]
+        return httpx.Response(200, json={"data": scored})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **kw)
+    )
+    scores = asyncio.run(library_module.voyage_reranker("pa-k", "rerank-3-lite")("q", ["a", "b"]))
+    assert scores == [0.2, 0.9]
+    assert sent["url"] == "https://api.voyageai.com/v1/rerank" and sent["auth"] == "Bearer pa-k"
+    body = json.loads(sent["body"])
+    assert body["model"] == "rerank-3-lite" and body["documents"] == ["a", "b"]

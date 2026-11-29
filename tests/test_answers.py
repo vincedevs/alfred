@@ -162,3 +162,15 @@ def test_files_arriving_tell_gpt_live_quietly(run, tmp_path):  # noqa: F811
         announcer.stop()
 
     run(body)
+
+
+def test_the_agent_finds_every_occurrence(run, tmp_path, monkeypatch):  # noqa: F811
+    async def body(library):
+        await ready(library, "Lease.pdf", pdf_bytes(tmp_path, LEASE))
+        answer = {"read_files": False, "checked": False, "held": 0}
+        call, _ = tools_for(library, tmp_path, monkeypatch, answer)
+        found = await call("find_in_documents", pattern="termination", is_pattern=False)
+        assert found["found"] == 2 and found["hits"][0]["location"] == "page 2"
+        assert answer["read_files"]  # its answer is then held for a citation check
+
+    run(body)

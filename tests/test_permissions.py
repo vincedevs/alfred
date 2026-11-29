@@ -172,7 +172,7 @@ def test_the_library_is_read_only_and_its_tools_are_free(places, tmp_path):
     sheet = str(library / "files" / "abc.xlsx")
     assert decide("Read", {"file_path": sheet}, *places, library).action == "allow"
     assert decide("Write", {"file_path": sheet}, *places, library).action == "deny"
-    for name in ("list_documents", "search_documents", "read_document", "cite_answer",
-                 "read_web_page"):  # fmt: skip
+    for name in ("list_documents", "search_documents", "find_in_documents", "read_document",
+                 "cite_answer", "read_web_page"):  # fmt: skip
         assert decide(f"mcp__alfred__{name}", {}, *places).action == "allow"
     assert decide("Agent", {"subagent_type": "researcher"}, *places).action == "allow"

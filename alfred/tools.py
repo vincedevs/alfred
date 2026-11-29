@@ -200,18 +200,22 @@ def delegate_tools(
         docs = [d.describe(with_file=False) for d in docs]
         await params.result_callback({"documents": docs})
 
-    async def search_files(params: FunctionCallParams, query: str, document: str = ""):
+    async def search_files(
+        params: FunctionCallParams, query: str, words: str = "", document: str = ""
+    ):
         """Search the user's files, fast: the best passages for a question of fact, each
         with its document and location. Not for summaries, sums or comparing files:
         do_task.
 
         Args:
-            query: The question's key words.
+            query: The question's key words, in English (translate Taglish).
+            words: The user's own key words, names and numbers, exactly as they said them
+                (Taglish too). Empty if they're already in the query.
             document: Only this file (its name, as list_documents gives it), for a question
                 about one file ("this file", "the one I just sent"). Empty: all files.
         """
         started = time.monotonic()
-        found = (await library.search(query, document))[:5] if library else []
+        found = (await library.search(query, document, words=words))[:5] if library else []
         display.step("🔎", f"searched your files · {time.monotonic() - started:.1f} s")
         for hit in found[:1]:
             display.step("📄", f"{hit['document']} · {hit['location']}")

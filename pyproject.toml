@@ -21,6 +21,7 @@ dependencies = [
     "openpyxl>=3.1.5",
     "rich>=15.0.0",
     "httpx>=0.28",
+    "regex>=2024.11.6",              # find_in_documents: patterns, with a time limit
 ]
 
 [project.scripts]

@@ -34,7 +34,8 @@ FREE_TOOLS = {"WebSearch", "WebFetch", "Skill", "TodoWrite", "TaskStop", "Agent"
     f"mcp__alfred__{name}"
     for name in (
         "ask_user", "save_lesson",
-        "list_documents", "search_documents", "read_document", "cite_answer", "read_web_page",
+        "list_documents", "search_documents", "find_in_documents", "read_document",
+        "cite_answer", "read_web_page",
     )
 }  # fmt: skip
 FILE_TOOLS = {"Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit"}

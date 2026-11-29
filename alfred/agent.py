@@ -283,7 +283,10 @@ def research_agents(model: str) -> dict[str, AgentDefinition]:
     """Deep research's helpers (the deep-research skill): researchers that run in parallel,
     and a fact-checker that sees only the claims and their sources. Their tools go past
     permissions.py like the agent's own."""
-    files = [f"mcp__alfred__{t}" for t in ("list_documents", "search_documents", "read_document")]
+    files = [
+        f"mcp__alfred__{t}"
+        for t in ("list_documents", "search_documents", "find_in_documents", "read_document")
+    ]
     web = ["WebSearch", "mcp__alfred__read_web_page"]
     return {
         "researcher": AgentDefinition(
@@ -410,15 +413,40 @@ def library_tools(
         "search_documents",
         "Search the user's library by keyword and by meaning; returns passages with their "
         "document and location, best first. Search again with other words when results "
-        "are thin. document: limit to one file (name or id), or empty.",
-        {"query": str, "document": str},
+        "are thin. query: in English (translate Taglish). words: the user's own key words, "
+        "names and numbers exactly as said, or empty. document: one file, or empty.",
+        {"query": str, "words": str, "document": str},
     )
     async def search_documents(args: dict) -> dict:
         if not library:
             return reply("There is no library here.")
         answer["read_files"] = True
-        found = await library.search(args["query"], args.get("document") or "")
+        found = await library.search(
+            args["query"], args.get("document") or "", words=args.get("words") or ""
+        )
         return reply(found or "Nothing found: try other words, synonyms or a shorter query.")
+
+    @tool(
+        "find_in_documents",
+        "Every place a word, phrase or pattern occurs in the user's files (scans and slides "
+        "too), with its document and location, and how many: for 'every…', 'all…', 'which "
+        "files…', 'how many times…' and exact codes or numbers. Not for questions of "
+        "meaning: search_documents. is_pattern: true for a regular expression "
+        "(INV-\\d{4}-\\d+). document: one file, or empty.",
+        {"pattern": str, "is_pattern": bool, "document": str},
+    )
+    async def find_in_documents(args: dict) -> dict:
+        if not library:
+            return reply("There is no library here.")
+        answer["read_files"] = True
+        return reply(
+            await asyncio.to_thread(
+                library.find_text,
+                args["pattern"],
+                args.get("document") or "",
+                bool(args.get("is_pattern")),
+            )
+        )
 
     @tool(
         "read_document",
@@ -480,7 +508,14 @@ def library_tools(
         text = await webcheck.page(args["url"], fetched)
         return reply(f"Couldn't open it: {text}" if isinstance(text, Exception) else text[:24000])
 
-    return [list_documents, search_documents, read_document, cite_answer, read_web_page]
+    return [
+        list_documents,
+        search_documents,
+        find_in_documents,
+        read_document,
+        cite_answer,
+        read_web_page,
+    ]
 
 
 async def check_answer(library: Library, project: str, pages: Path | None, args: dict, fetched):

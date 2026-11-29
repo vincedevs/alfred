@@ -90,6 +90,11 @@ DIMENSIONS = 1024  # numbers per embedding
 EMBED_AT_ONCE = 64  # chunks per embeddings call
 FOUND_EACH_WAY = 40  # candidates from each search before the rankings are merged
 FUSION_K = 60  # reciprocal rank fusion: score = sum of 1 / (60 + rank)
+RERANK_AT_MOST = 60  # merged candidates the re-ranker sees (when it's on)
+RERANK_SECONDS = 2.0  # the re-ranker gets this long; else the merged order stands
+FOUND_AT_MOST = 200  # hits find_text lists (it still counts them all)
+FIND_SECONDS = 10.0  # find_text stops after this; narrow it to one file
+PATTERN_AT_MOST = 200  # characters in a find_text pattern
 LISTED_IN_PROMPTS = 40  # more files than this: a summary instead of every name
 RETRY_SECONDS = 20  # a failed Claude call is tried once more after this
 RECHECK_SECONDS = 600  # paused files (daily scan limit) are looked at again this often
@@ -137,6 +142,8 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 Vision = Callable[[list[Path]], Awaitable[list[str]]]
 # Describer: (name, opening text) per file in, one line on what each file is out.
 Describer = Callable[[list[tuple[str, str]]], Awaitable[list[str]]]
+# Reranker: a query and passages in, one relevance score per passage out (higher: better).
+Reranker = Callable[[str, list[str]], Awaitable[list[float]]]
 # Embedder: texts in, one embedding (DIMENSIONS numbers) per text out.
 Embedder = Callable[[list[str]], Awaitable[list[list[float]]]]
 
@@ -230,8 +237,9 @@ class Library:
         embedder: Embedder | None = None,
         embedding_model: str = "",
         describer: Describer | None = None,
+        reranker: Reranker | None = None,
     ):
-        self._describer = describer
+        self._describer, self._reranker = describer, reranker
         self._seen: dict[str, str] = {}  # a picture's fingerprint: what Claude read in it
         self._describing: asyncio.Task | None = None
         self._office = asyncio.Lock()  # one LibreOffice at a time: two clash over its profile
@@ -1041,11 +1049,15 @@ class Library:
 
     # --- what the agent uses ---
 
-    async def search(self, query: str, document: str = "", limit: int = 8) -> list[dict]:
+    async def search(
+        self, query: str, document: str = "", limit: int = 8, words: str = ""
+    ) -> list[dict]:
         """The best passages for `query`, best first: keyword and meaning searches, their
-        rankings merged (reciprocal rank fusion). Keyword only when embeddings are off."""
+        rankings merged (reciprocal rank fusion), then re-ranked when a re-ranker is set.
+        Keyword only when embeddings are off. words: the user's own words (Taglish, names,
+        numbers, as said), searched by keyword alongside `query`, which is in English."""
         doc = self.find(document) if document else None
-        ranked = [self._by_keyword(query, doc)]
+        ranked = [self._by_keyword(f"{query} {words}", doc)]
         if self.vectors and self._embedder:
             try:
                 ranked.append(await self._by_meaning(query, doc))
@@ -1055,19 +1067,109 @@ class Library:
         for ranking in ranked:
             for rank, rowid in enumerate(ranking):
                 scores[rowid] = scores.get(rowid, 0) + 1 / (FUSION_K + rank + 1)
-        found, seen = [], set()
+        wanted = RERANK_AT_MOST if self._reranker else limit
+        rows, seen = [], set()
         for rowid in sorted(scores, key=scores.get, reverse=True):
             row = self._sql("SELECT doc_id, ord, label, text FROM chunks WHERE rowid = ?", (rowid,))
             if not row or (row[0]["doc_id"], row[0]["ord"]) in seen:
                 continue  # one passage per location: the best one
             seen.add((row[0]["doc_id"], row[0]["ord"]))
-            document_name, location = row[0]["label"].split(" › ", 1)
-            found.append(
-                {"document": document_name, "location": location, "passage": row[0]["text"][:900]}
-            )
-            if len(found) == limit:
+            rows.append(row[0])
+            if len(rows) == wanted:
                 break
+        rows = await self._reranked(query, rows)
+        found = []
+        for row in rows[:limit]:
+            document_name, location = row["label"].split(" › ", 1)
+            found.append(
+                {"document": document_name, "location": location, "passage": row["text"][:900]}
+            )
         return found
+
+    async def _reranked(self, query: str, rows: list) -> list:
+        """The candidates in the re-ranker's order; in the merged order if it's off, slow
+        or failing (search never waits on it for long, or breaks with it)."""
+        if not self._reranker or len(rows) < 2:
+            return rows
+        texts = [f"{row['label']}\n{row['text']}" for row in rows]
+        try:
+            scores = await asyncio.wait_for(self._reranker(query, texts), RERANK_SECONDS)
+        except Exception as error:  # TimeoutError too
+            logger.warning(f"Library: re-ranking skipped ({error or 'too slow'}); merged order")
+            return rows
+        if len(scores) != len(rows):
+            logger.warning("Library: the re-ranker scored the wrong number of passages")
+            return rows
+        order = sorted(range(len(rows)), key=lambda i: -scores[i])
+        return [rows[i] for i in order]
+
+    def find_text(self, pattern: str, document: str = "", is_pattern: bool = False) -> dict:
+        """Every place `pattern` occurs in the text read from the files (scans and slides
+        too), with its document and location, and how many there are: for "every…",
+        "how many times…", exact codes. Plain text matches as written, any case; a
+        pattern is a regular expression. The first FOUND_AT_MOST hits are listed."""
+        import regex
+
+        doc = self.find(document) if document else None
+        if document and not doc:
+            return {"error": f"no document called {document!r}: see list_documents"}
+        if not pattern.strip() or len(pattern) > PATTERN_AT_MOST:
+            return {"error": f"give a pattern of 1 to {PATTERN_AT_MOST} characters"}
+        try:
+            wanted = regex.compile(pattern if is_pattern else regex.escape(pattern), regex.I)
+        except regex.error as error:
+            return {"error": f"that pattern isn't valid: {error}"}
+        names = {d.id: d.name for d in self.documents()}
+        hits, count, stopped = [], 0, False
+        deadline = time.monotonic() + FIND_SECONDS
+        for part in self._parts_to_search(pattern, is_pattern, doc):
+            left = max(deadline - time.monotonic(), 0.001)
+            try:
+                matches = list(wanted.finditer(part["text"], timeout=left))
+            except TimeoutError:  # a slow pattern, or a very large library
+                stopped = True
+                break
+            count += len(matches)
+            for match in matches[: max(FOUND_AT_MOST - len(hits), 0)]:
+                around = part["text"][max(match.start() - 80, 0) : match.end() + 80]
+                name = names.get(part["doc_id"], "?")
+                hits.append(
+                    {
+                        "document": name,
+                        "location": part["location"],
+                        "text": " ".join(around.split()),
+                    }
+                )
+        return (
+            {"found": count, "hits": hits}
+            | ({"listed": f"the first {len(hits)} of {count}"} if count > len(hits) else {})
+            | ({"stopped": f"after {FIND_SECONDS:.0f} s: narrow it to one file"} if stopped else {})
+        )
+
+    def _parts_to_search(self, pattern: str, is_pattern: bool, doc: Document | None):
+        """The parts that may hold it: for plain words, those the keyword index finds with
+        all of them (fast); else every part, in batches (a pattern, or no words in it)."""
+        words = [] if is_pattern or not pattern.isascii() else words_in(pattern)
+        one = " AND doc_id = ?" if doc else ""
+        if words:
+            match = " AND ".join(f'"{w}"' for w in words)
+            sql = f"SELECT DISTINCT doc_id, ord FROM chunks WHERE chunks MATCH ?{one}"
+            places = self._sql(sql, (match, *([doc.id] if doc else [])))
+            for place in places:
+                rows = self._sql(
+                    "SELECT doc_id, ord, location, text FROM parts WHERE doc_id = ? AND ord = ?",
+                    (place["doc_id"], place["ord"]),
+                )
+                yield from rows
+            return
+        after = 0
+        while rows := self._sql(
+            f"SELECT rowid, doc_id, ord, location, text FROM parts WHERE rowid > ?{one} "
+            "ORDER BY rowid LIMIT 200",
+            (after, *([doc.id] if doc else [])),
+        ):
+            yield from rows
+            after = rows[-1]["rowid"]
 
     def _by_keyword(self, query: str, doc: Document | None) -> list[int]:
         words = words_in(query)
@@ -1265,6 +1367,26 @@ def openai_embedder(api_key: str, model: str) -> Embedder:
         return [item.embedding for item in reply.data]
 
     return embed
+
+
+def voyage_reranker(api_key: str, model: str) -> Reranker:
+    """Voyage's re-ranker (voyageai.com): a relevance score per passage."""
+    import httpx
+
+    async def rerank(query: str, passages: list[str]) -> list[float]:
+        async with httpx.AsyncClient(timeout=RERANK_SECONDS) as client:
+            reply = await client.post(
+                "https://api.voyageai.com/v1/rerank",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={"query": query, "documents": passages, "model": model, "truncation": True},
+            )
+        reply.raise_for_status()
+        scores = [0.0] * len(passages)
+        for result in reply.json()["data"]:
+            scores[result["index"]] = result["relevance_score"]
+        return scores
+
+    return rerank
 
 
 def pdf_survey(path: Path) -> tuple[int, int]:
