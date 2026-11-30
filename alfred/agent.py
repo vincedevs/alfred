@@ -5,7 +5,9 @@ resumed for every new task, so the agent remembers what it did there ("now fix t
 you just broke"). It has general tools only: files, a shell, the web, git, and skills
 (skills.py). permissions.py checks every tool call; shell commands also run inside the
 operating system's sandbox (Seatbelt on macOS, bubblewrap on Linux), which keeps their
-writes inside the project and their network to package sites and GitHub.
+writes inside the project and their network to package sites and GitHub. The sandbox
+won't let them write a repository's .git folder, so git changes go through the git tool
+(repo.py), which runs outside it with fixed arguments.
 
 One task per project runs at a time (a session is one conversation), and at most
 MAX_AT_ONCE in all (each is a Claude Code process of a few hundred MB). Tasks are written
@@ -47,6 +49,7 @@ from alfred.memory import Memory
 from alfred.permissions import Guard
 from alfred.projects import Projects
 from alfred.questions import QUESTION_TIMEOUT, Questions
+from alfred.repo import ACTIONS, Git
 from alfred.skills import Skills
 
 TOOLS = [
@@ -68,6 +71,7 @@ SHELL_SITES = [  # the only sites shell commands reach; web pages go through Web
     "pypi.org", "files.pythonhosted.org", "registry.npmjs.org",
     "github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com",
 ]  # fmt: skip
+CHANGES = {"Write", "Edit", "NotebookEdit", "mcp__alfred__git"}  # a task that builds something
 RESUME = "Alfred restarted while you were working on this. Carry on and give your final answer."
 
 # run(task_id, project, request, resuming) -> the answer. Tests pass a fake one.
@@ -97,11 +101,17 @@ class Agent:
         self.library = library
         self._run_agent = run or self._run_claude
         self._guard = Guard(
-            questions, audit, skills.root, config.tz, library.root if library else None
+            questions,
+            audit,
+            skills.root,
+            config.tz,
+            library.root if library else None,
+            trusted=config.trust,
         )
         self._ignore_file = config.data_dir / "gitignore"  # the caches agent work leaves
         self._ignore_file.parent.mkdir(parents=True, exist_ok=True)
         self._ignore_file.write_text(".cache/\n.alfred/\n")
+        self.git = Git(config.github_token, self._ignore_file)  # also the health check's
         self._slots = asyncio.Semaphore(MAX_AT_ONCE)
         self._project_locks: dict[str, asyncio.Lock] = {}
         self._tasks: dict[int, asyncio.Task] = {}
@@ -206,13 +216,16 @@ class Agent:
 
     async def _query(self, task_id: int, project: str, prompt: str, session: str | None) -> str:
         outcome: ResultMessage | None = None
-        async for message in query(prompt=prompt, options=self._options(task_id, project, session)):
+        answer = {"read_files": False, "checked": False, "held": 0, "built": False}  # Stop hook
+        options = self._options(task_id, project, session, answer)
+        async for message in query(prompt=prompt, options=options):
             if isinstance(message, SystemMessage) and message.subtype == "init":
                 self._db.set_session(project, message.data["session_id"])
             elif isinstance(message, AssistantMessage):
                 for block in message.content:
                     if isinstance(block, ToolUseBlock):
                         logger.debug(f"Task {task_id} uses {block.name}: {str(block.input)[:200]}")
+                        answer["built"] |= block.name in CHANGES
                         display.tool(block.name, block.input)
             elif isinstance(message, ResultMessage):
                 outcome = message
@@ -227,12 +240,14 @@ class Agent:
             raise RuntimeError(f"{outcome.subtype}: {outcome.errors or outcome.result}")
         return outcome.result or "Done, but no answer was given."
 
-    def _options(self, task_id: int, project: str, session: str | None) -> ClaudeAgentOptions:
+    def _options(
+        self, task_id: int, project: str, session: str | None, answer: dict | None = None
+    ) -> ClaudeAgentOptions:
         config, folder = self._config, self.projects.path(project)
+        answer = answer if answer is not None else {"read_files": False, "checked": False}
         guard = HookMatcher(
             hooks=[self._guard.hook_for(task_id, folder)], timeout=QUESTION_TIMEOUT + 60
         )
-        answer = {"read_files": False, "checked": False, "held": 0}  # for the Stop hook
         prompt = (
             load_prompt("agent")
             + config.context_text()
@@ -261,6 +276,8 @@ class Agent:
                     self.library,
                     folder / ".alfred" / "pages",
                     answer,
+                    self.git,
+                    folder,
                 )
             },
             hooks={"PreToolUse": [guard], "Stop": [HookMatcher(hooks=[checked_answers(answer)])]},
@@ -272,7 +289,7 @@ class Agent:
                 "network": {"allowedDomains": SHELL_SITES},
             },
             settings=json.dumps({"permissions": {"deny": secret_reads(config.data_dir)}}),
-            env=agent_environment(folder, config.github_token, self._ignore_file),
+            env=agent_environment(folder, self._ignore_file),
             cwd=folder,
             max_turns=config.agent_max_turns,
             resume=session,
@@ -317,10 +334,12 @@ def alfred_server(
     library: Library | None = None,
     pages: Path | None = None,
     answer: dict | None = None,
+    git: Git | None = None,
+    folder: Path | None = None,
 ):
     """The tools Alfred adds: asking you a question out loud, saving a lesson, starting
-    the project's app so the user can try it, and the library's search, reading and
-    citation check."""
+    the project's app so the user can try it, git (repo.py), and the library's search,
+    reading and citation check."""
 
     @tool(
         "ask_user",
@@ -360,18 +379,72 @@ def alfred_server(
         result = await apps.start(project, args["command"], int(args.get("port") or 0))
         return {"content": [{"type": "text", "text": json.dumps(result)}]}
 
+    @tool(
+        "git",
+        "Change the project's repository or GitHub (your shell can't write .git; look with "
+        "git status, diff and log there). action: start | clone (url) | commit (message) | "
+        "switch (branch; create: true for a new one) | merge (branch) | pull | push | "
+        "create_repo (name, private, description: on the user's GitHub account) | "
+        "publish_pages (path: / or /docs; waits until the site is live, gives its address) | "
+        "delete_repo (names: every repository to delete, on their account, in one call: one "
+        "question for all). Anything else on GitHub: the github tool.",
+        {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": list(ACTIONS)},
+                "url": {"type": "string"},
+                "message": {"type": "string"},
+                "branch": {"type": "string"},
+                "create": {"type": "boolean"},
+                "name": {"type": "string"},
+                "names": {"type": "array", "items": {"type": "string"}},
+                "private": {"type": "boolean"},
+                "description": {"type": "string"},
+                "path": {"type": "string"},
+            },
+            "required": ["action"],
+        },
+    )
+    async def git_tool(args: dict) -> dict:
+        said = await git.run(folder, args) if git and folder else "There's no git here."
+        return {"content": [{"type": "text", "text": said}]}
+
+    @tool(
+        "github",
+        "Any gh command, as the user's GitHub account (your shell has no gh): pull requests, "
+        "issues, releases, workflows and runs, gists, labels, search, status, the API. args: "
+        "gh's arguments, without gh (['pr', 'create', '--fill']). Never prompts: give every "
+        "value. Files you name must be in the project. Fails with GitHub's own reason: say it.",
+        {
+            "type": "object",
+            "properties": {"args": {"type": "array", "items": {"type": "string"}}},
+            "required": ["args"],
+        },
+    )
+    async def github_tool(args: dict) -> dict:
+        said = await git.github(folder, args) if git and folder else "There's no GitHub here."
+        return {"content": [{"type": "text", "text": said}]}
+
     return create_sdk_mcp_server(
         "alfred",
-        tools=[ask_user, save_lesson, serve_app, *library_tools(library, project, pages, answer)],
+        tools=[
+            ask_user,
+            save_lesson,
+            serve_app,
+            git_tool,
+            github_tool,
+            *library_tools(library, project, pages, answer),
+        ],
     )
 
 
 def checked_answers(answer: dict):
     """The Stop hook: a task that read the user's files is held back once if cite_answer
-    hasn't accepted its answer (or heard it isn't in them)."""
+    hasn't accepted its answer (or heard it isn't in them). Not one that built something
+    from them (a site, a report): it ends by saying what it made and where."""
 
     async def before_stopping(_input, _tool_use_id, _context) -> dict:
-        if not answer["read_files"] or answer["checked"] or answer["held"]:
+        if answer.get("built") or not answer["read_files"] or answer["checked"] or answer["held"]:
             return {}
         answer["held"] += 1
         return {"decision": "block", "reason": UNCHECKED}
@@ -414,7 +487,8 @@ def library_tools(
         "Search the user's library by keyword and by meaning; returns passages with their "
         "document and location, best first. Search again with other words when results "
         "are thin. query: in English (translate Taglish). words: the user's own key words, "
-        "names and numbers exactly as said, or empty. document: one file, or empty.",
+        "names and numbers exactly as said, or empty. document: one file the user named, "
+        "or empty.",
         {"query": str, "words": str, "document": str},
     )
     async def search_documents(args: dict) -> dict:
@@ -430,8 +504,9 @@ def library_tools(
         "find_in_documents",
         "Every place a word, phrase or pattern occurs in the user's files (scans and slides "
         "too), with its document and location, and how many: for 'every…', 'all…', 'which "
-        "files…', 'how many times…' and exact codes or numbers. Not for questions of "
-        "meaning: search_documents. is_pattern: true for a regular expression "
+        "files…', 'how many times…' and exact names, codes or numbers (across all files "
+        "first, whatever file the request suggests: a big export or log may have it). Not "
+        "for questions of meaning: search_documents. is_pattern: true for a regular expression "
         "(INV-\\d{4}-\\d+). document: one file, or empty.",
         {"pattern": str, "is_pattern": bool, "document": str},
     )
@@ -587,9 +662,10 @@ def secret_reads(data_dir: Path) -> list[str]:
     ]
 
 
-def agent_environment(folder: Path, github_token: str | None, ignore_file: Path) -> dict[str, str]:
+def agent_environment(folder: Path, ignore_file: Path) -> dict[str, str]:
     """Caches inside the project (the sandbox can't write elsewhere) and never committed,
-    Alfred's own Python off the PATH, and git and gh signed in with the GitHub token."""
+    and Alfred's own Python off the PATH. No GitHub token: git and gh that reach GitHub run
+    in the git and github tools (repo.py), outside the sandbox."""
     cache = folder / ".cache"
     venv = str(PROJECT_ROOT / ".venv")
     path = os.pathsep.join(
@@ -602,9 +678,6 @@ def agent_environment(folder: Path, github_token: str | None, ignore_file: Path)
         "UV_CACHE_DIR": str(cache / "uv"),
         "npm_config_cache": str(cache / "npm"),
     }
-    if github_token:
-        env["GH_TOKEN"] = github_token
-        git["credential.https://github.com.helper"] = "!gh auth git-credential"
     env["GIT_CONFIG_COUNT"] = str(len(git))
     for i, (key, value) in enumerate(git.items()):
         env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = key, value

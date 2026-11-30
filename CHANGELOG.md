@@ -74,8 +74,34 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - **Clear the library** on the library page. Library actions now need a header only that
   page sends, so another website can't clear, delete or upload.
 - **`./setup.sh`** installs everything Alfred needs, on the Pi or a Mac.
+- **A git tool:** starting, cloning, committing, branches, merging, pulling and pushing,
+  creating a GitHub repository and publishing on GitHub Pages run outside the sandbox
+  (which can't write `.git`), with fixed arguments: hooks, your git config and other
+  transports never run. Commits carry your GitHub name and private email.
+- **A github tool:** any `gh` command (pull requests, issues, releases, workflows and
+  runs, gists, labels, search, the API), run outside the sandbox as your account. Reading
+  is free; changes are asked unless `github` is trusted; deleting, archiving, making a
+  repository public or private, and API writes are always asked. `auth`, `secret`, keys,
+  `extension`, `alias`, `config` and `codespace` never run, and files it's given must be
+  in the project. A failure says GitHub's own reason.
+- **The self-check reads the GitHub token's permissions** and says what it can't do
+  ("the token can't delete repositories: tick delete_repo").
+- **Websites go live in one request:** the `publishing-a-website` skill creates the
+  repository, pushes, turns on GitHub Pages, waits until the site is live and says the
+  address.
+- **`ALFRED_TRUST`:** kinds of action done without asking (push, github, pages, delete,
+  install, publish, send, app, skill). Discarding changes, deleting on GitHub and running
+  scripts from the web are always asked.
+- **Your profile,** `~/.alfred/profile.md`: facts about you (your name) that every
+  conversation and task knows.
+- **Names in your files** reach GPT-Live, so it hears them right.
 
 ### Changed
+- The agent decides with sensible defaults and says what it picked, asking only when a
+  wrong guess would waste the work; it never asks what it can find out (your GitHub
+  account). Work it built ends with what and where, not a citation check.
+- The delegate searches every file unless you named one, and searches the web for
+  anything recent, giving whole lists.
 - While you have files, every question of fact goes to them first; GPT-Live is told
   quietly when files arrive mid-conversation.
 - Reading is silent: no "your file is ready"; a large scan waits for your yes on the page.
@@ -87,6 +113,23 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   `cp skills/answering-from-documents/SKILL.md ~/.alfred/skills/skills/answering-from-documents/`
 
 ### Fixed
+- A name or code is looked for across all files first, and the delegate no longer hands
+  the agent its guess at the file.
+- "Research" and "deep research" always use the deep-research skill.
+- "Stop the job" stops it: GPT-Live hands it on instead of only saying so.
+- A yes to an approval question is never lost: the delegate must pass exactly yes, always
+  or no (a wordy "Yes. The user already said..." was taken as a no), and only what you
+  said to that question.
+- A "yes" to a task's question no longer stops the task: stop_task won't stop one that's
+  waiting for an answer unless you said stop, and answer_task is used at once. Stopping
+  or a question with nobody waiting reports exactly that, so Alfred doesn't say it's done.
+- Deleting several repositories asks once, naming them all.
+- Reading a page with `curl -D` (save the headers) no longer asks to "send data".
+- Deleting a GitHub repository works (the git tool's `delete_repo`, your own account
+  only). `gh` can't reach GitHub from the sandbox on a Mac (it can't check certificates
+  there), so GitHub goes through the git and github tools, and the shell no longer gets
+  the GitHub token at all.
+- Pipecat's "Idle timeout detected" no longer shows while a task works (it's in the log).
 - **Building things works smoothly by voice:** approval questions are plain words ("May I
   delete files, to start a fresh git history?") with the exact command on screen, not a
   command read out symbol by symbol; a "yes" to a task's question always reaches the
@@ -96,6 +139,13 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - **No "[breath]" in the transcript:** sounds GPT-Live notes are left out.
 - Two files finishing together no longer fail saving their meaning vectors.
 - Reading a web page to quote it no longer stops to ask your permission.
+- **Big uploads no longer slow Alfred's voice:** the library's database work runs beside
+  the conversation, not in its way (a 28 MB CSV used to stall it for up to 0.8 s at a time).
+- **Big logs and exports (10 MB or more of rows or lines) are searched by keyword only:**
+  they aren't sent to OpenAI for meaning search (a 1 GB log was hours of work and about
+  $40), and when every file is searched they rank behind documents, so a million log lines
+  can't crowd out the page that answers. Asked about one of them, the agent still finds
+  every line.
 - **"Go to sleep" is instant and reliable:** his "Goodnight, sir." now ends the
   conversation as soon as it has played; before, it needed a round trip through the
   delegate, which GPT-Live often skipped, so he stayed awake. The `sleep` tool is gone.

@@ -6,7 +6,7 @@ import sqlite3
 from alfred import memory as memory_module
 from alfred.config import Config
 from alfred.db import Database
-from alfred.memory import FACTS_IN_PROMPTS, Memory, words_in
+from alfred.memory import FACTS_IN_PROMPTS, Memory, make_profile, words_in
 
 
 def make(tmp_path):
@@ -27,6 +27,19 @@ def test_facts_are_kept_once_with_their_source(tmp_path):
     ]
     assert [f.source for f in facts] == ["you", "learned"]
     assert "Prefers pull requests" in memory.prompt_text()
+
+
+def test_the_profile_is_yours_and_read_every_time(tmp_path):
+    db, memory = make(tmp_path)
+    config = Config(openai_api_key="sk-test", data_dir=tmp_path)
+    make_profile(config)
+    assert memory.prompt_text() == ""  # the template's empty lines and notes aren't read
+    config.profile_path.write_text("# notes\nName: Juan Dela Cruz\nNickname: Juan\n")
+    make_profile(config)  # never over what you wrote
+    memory.remember("Likes uv")
+    text = memory.prompt_text()
+    assert "## The user\nName: Juan Dela Cruz\nNickname: Juan" in text
+    assert "notes" not in text and "Likes uv" in text
 
 
 def test_recall_finds_facts_and_history_and_marks_use(tmp_path):

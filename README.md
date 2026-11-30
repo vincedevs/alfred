@@ -13,7 +13,10 @@ saves it (after asking) and uses it next time.
 - "Open the portfolio project and add a dark mode." Each project keeps its own lasting
   session: "now make the toggle remember my choice" carries on from there.
 - "Push it." He asks first, then pushes; "yes, and don't ask again" lets him push in that
-  project for the rest of the day. "Open a pull request instead."
+  project for the rest of the day, and `ALFRED_TRUST` for good. "Open a pull request
+  instead."
+- "Build a one-page site from my files and put it on GitHub Pages." He ends with its
+  address.
 - "What's new in Pipecat this month?" "Write a script that renames my photos by date."
 - "Remember that I always want tests before a commit." "What do you know about me?"
 - "This is how we deploy: … Learn it." "What skills do you have?"
@@ -52,10 +55,15 @@ How it works: [docs/architecture.md](docs/architecture.md).
 - **Asks you out loud first:** anything public or hard to undo: pushing, opening or merging
   pull requests, publishing, deleting, installing system software, sending data out, and
   saving a skill. Anything but a clear yes is a no; "always" means yes to that kind of
-  action in that project until midnight (force-pushing is always asked).
+  action in that project until midnight. `ALFRED_TRUST` lists kinds he never asks about
+  (`push,github,pages` say); discarding changes and deleting on GitHub are always asked,
+  and he never force-pushes.
 - **Never:** secrets outside the project (keys, SSH, his own settings), admin rights.
 - Shell commands run in the operating system's sandbox: writes stay in the project, and
-  the network reaches only package sites and GitHub.
+  the network reaches only package sites and GitHub. Git and GitHub go through his git
+  and github tools, outside it: hooks, your git config, `gh`'s logins, keys and
+  extensions never run, deleting or making a repository public is always asked, and the
+  shell never sees the GitHub token.
 - Every action is in `~/.alfred/audit.jsonl`. Skills are a git repository in
   `~/.alfred/skills`: every change is a commit you can read and undo.
 
@@ -112,6 +120,7 @@ Everything Alfred keeps is in `~/.alfred` (set by `ALFRED_DATA`):
 
 | Path | What |
 |---|---|
+| `profile.md` | Facts about you that you write (your name), known in every conversation and task |
 | `alfred.db` | Facts about you, history, tasks, sessions |
 | `projects/` | One folder per project (`general` for the rest); its `.alfred/` holds the app's log and pages he made for you |
 | `library/` | Files you uploaded to ask about, and `library.db` (their text and index) |
@@ -143,7 +152,8 @@ one's cost is in the log. Nothing is sent before "Hey Alfred", except when he sp
 about a task. Scanned pages and images in the library are read by Claude (about 2,000
 tokens a page; he asks before a scan of over 10,000 pages, and reads at most 20,000 a
 day); text PDFs and Office files are read on the Pi. For meaning search, the text of every file goes
-to OpenAI to be embedded (about $1 per 10,000 pages, once). With re-ranking on
+to OpenAI to be embedded (about $1 per 10,000 pages, once; big logs and exports of rows,
+10 MB or more, are searched by keyword only and never sent). With re-ranking on
 (`ALFRED_RERANK_MODEL`, off by default), each search's question and candidate passages
 also go to Voyage (the first 200 million tokens are free, then about $1 a month at 50
 questions a day). Your voice goes to OpenAI and the agent's work to Claude; everything

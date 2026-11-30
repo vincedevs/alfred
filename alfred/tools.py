@@ -20,7 +20,7 @@ from alfred.health import Health
 from alfred.library import Library
 from alfred.memory import Memory
 from alfred.music import Music, MusicError
-from alfred.questions import Questions
+from alfred.questions import Questions, is_decision
 from alfred.reminders import Reminders
 
 QUICK_ANSWER_SECONDS = 12  # work done within this is answered straight away
@@ -87,23 +87,40 @@ def delegate_tools(
 
         Args:
             task_id: The task that asked.
-            answer: For a yes-or-no question, "yes" only if the user clearly said yes,
-                "always" for "yes, and don't ask again", otherwise "no". Otherwise the
-                user's answer in their own words.
+            answer: What the user said to this question, never assumed from earlier. For a
+                yes-or-no question exactly "yes" if they clearly said yes, "always" for
+                "yes, and don't ask again", otherwise "no". Otherwise their own words.
         """
+        asked = next((q for q in questions.waiting() if q.task_id == task_id), None)
+        if asked and asked.kind == "approve" and not is_decision(answer):  # never a silent no
+            note = 'A yes-or-no question: answer again with exactly "yes", "always" or "no".'
+            await params.result_callback({"task_id": task_id, "note": note})
+            return
         passed = questions.answer(task_id, answer) is not None
-        note = "Passed on. Acknowledge in a word or two." if passed else "No question was waiting."
+        note = (
+            "Passed on; the task carries on. Acknowledge in a word or two."
+            if passed
+            else "No question was waiting, so nothing was passed on or done: don't say it was."
+        )
         await params.result_callback({"task_id": task_id, "note": note})
 
-    async def stop_task(params: FunctionCallParams, task_id: int):
-        """Stop a task that is still running ("stop that").
+    async def stop_task(params: FunctionCallParams, task_id: int, confirm: bool = False):
+        """Stop a task that is still running, only when the user says stop or cancel ("stop
+        that"). Never to answer its question: answer_task.
 
         Args:
             task_id: The task to stop.
+            confirm: True only if the user said stop while the task waits for an answer.
         """
+        if not confirm and any(q.task_id == task_id for q in questions.waiting()):
+            note = "It's waiting for the user's answer: pass it with answer_task. Stop it only "
+            note += "if they said stop (confirm: true)."
+            await params.result_callback({"task_id": task_id, "stopped": False, "note": note})
+            return
         stopped = await agent.stop(task_id)
         db.mark_told([task_id])
-        await params.result_callback({"task_id": task_id, "stopped": stopped})
+        note = "Stopped: what it was doing didn't finish." if stopped else "It wasn't running."
+        await params.result_callback({"task_id": task_id, "stopped": stopped, "note": note})
 
     async def remember(params: FunctionCallParams, fact: str):
         """Remember a lasting fact about the user ("prefers pull requests"), when they tell

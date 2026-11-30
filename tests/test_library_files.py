@@ -409,6 +409,25 @@ def test_each_file_gets_a_line_on_what_it_is_and_is_found_by_it(tmp_path):
     asyncio.run(main())
 
 
+def test_the_names_in_files_help_gpt_live_hear_them(tmp_path):
+    async def describer(files):
+        return [{"about": "Board deck", "names": ["Kalinaw Bay Power", "Molave Gate"]}]
+
+    async def main():
+        library = Library(tmp_path / "library", None, Limits(max_mb=5), describer=describer)
+        library.start()
+        doc = await ready(library, "deck.txt", b"Kalinaw Bay Power board deck")
+        for _ in range(400):
+            if library.get(doc.id).names:
+                break
+            await asyncio.sleep(0.01)
+        assert library.get(doc.id).about == "Board deck"
+        assert "Kalinaw Bay Power, Molave Gate." in library.names_text()
+        await library.stop()
+
+    asyncio.run(main())
+
+
 def test_a_failed_description_changes_nothing(tmp_path):
     async def describer(files):
         raise RuntimeError("Claude is down")

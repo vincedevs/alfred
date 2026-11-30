@@ -221,10 +221,10 @@ class Conversation:
 
 def background(services: Services) -> tuple[str, str]:
     """Added to GPT-Live's and the delegate's instructions: the time and place, what
-    Alfred knows about the user, the files in his library, recent tasks, projects and the
-    apps page."""
+    Alfred knows about the user, the files in his library and the names in them, recent
+    tasks, projects and the apps page."""
     s = services
-    shared = s.config.context_text() + s.memory.prompt_text()
+    shared = s.config.context_text() + s.memory.prompt_text() + s.library.names_text()
     projects = ", ".join(s.agent.projects.names()) or "none yet"
     delegate = shared + s.library.contents_text() + f"\n\n## Projects\n{projects}"
     delegate += not_set_up(s.music, s.google)

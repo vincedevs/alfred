@@ -91,6 +91,9 @@ def test_an_unchecked_answer_from_the_files_is_held_back_once():
         assert held["decision"] == "block" and "just finish" in held["reason"]
         assert await stop({}, None, None) == {}  # once: a task that only used them ends
 
+        built = {"read_files": True, "checked": False, "held": 0, "built": True}
+        assert await checked_answers(built)({}, None, None) == {}  # a site from the files
+
     asyncio.run(main())
 
 

@@ -16,6 +16,10 @@ SECRET_SETTINGS = (
     "google_client_secret",
     "voyage_api_key",
 )  # never logged or printed
+# What ALFRED_TRUST may list: kinds of action (permissions.py) done without asking.
+# Discarding changes, deleting on GitHub and running a script from the web are always
+# asked.
+TRUSTABLE = ("push", "github", "pages", "delete", "install", "publish", "send", "app", "skill")
 
 
 class ConfigError(Exception):
@@ -42,6 +46,7 @@ class Config:
     rerank_model: str = ""  # a Voyage re-ranker ("rerank-3-lite") for search; empty: off
     voyage_api_key: str = field(default="", repr=False)
     github_token: str | None = field(default=None, repr=False)  # for git and gh
+    trust: frozenset[str] = frozenset()  # kinds of action done without asking (TRUSTABLE)
     wakeword_dir: Path = PROJECT_ROOT / "models"
     wake_threshold: float = 0.5
     idle_seconds: float = 25.0  # quiet this long closes the conversation
@@ -77,6 +82,10 @@ class Config:
     @property
     def skills_dir(self) -> Path:
         return self.data_dir / "skills"
+
+    @property
+    def profile_path(self) -> Path:
+        return self.data_dir / "profile.md"
 
     @property
     def tz(self) -> ZoneInfo:
@@ -129,6 +138,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         rerank_model=(env.get("ALFRED_RERANK_MODEL") or "").strip(),
         voyage_api_key=(env.get("VOYAGE_API_KEY") or "").strip(),
         github_token=(env.get("ALFRED_GITHUB_TOKEN") or "").strip() or None,
+        trust=_trust(env.get("ALFRED_TRUST")),
         wakeword_dir=Path(env.get("ALFRED_WAKEWORD_DIR") or d.wakeword_dir),
         wake_threshold=_number(env, "ALFRED_WAKE_THRESHOLD", d.wake_threshold, 0.0, 1.0),
         idle_seconds=_number(env, "ALFRED_IDLE_SECONDS", d.idle_seconds, 5.0, 600.0),
@@ -174,6 +184,15 @@ def _on_off(env: Mapping[str, str], name: str, default: bool) -> bool:
     if raw in ("off", "false", "no", "0"):
         return False
     raise ConfigError(f"{name} must be on or off, got {raw!r}.")
+
+
+def _trust(raw: str | None) -> frozenset[str]:
+    kinds = frozenset(k.strip().lower() for k in (raw or "").split(",") if k.strip())
+    if unknown := sorted(kinds - set(TRUSTABLE)):
+        raise ConfigError(
+            f"ALFRED_TRUST can list {', '.join(TRUSTABLE)}; not {', '.join(unknown)}."
+        )
+    return kinds
 
 
 def _timezone(name: str) -> str:

@@ -21,7 +21,7 @@ from alfred.library import (
     openai_embedder,
     voyage_reranker,
 )
-from alfred.memory import Memory
+from alfred.memory import Memory, make_profile
 from alfred.music import Music
 from alfred.projects import Projects
 from alfred.questions import Questions
@@ -51,6 +51,7 @@ class Services:
         db = Database(config.database_path)
         questions = Questions(db)
         health = Health(config)
+        make_profile(config)
         memory = Memory(db, config, health)
         projects = Projects(config.projects_dir)
         apps = Apps(projects, lambda port: f"http://{lan_ip()}:{port}/")
@@ -86,6 +87,8 @@ class Services:
             library=library,
             health=health,
         )
+        if config.github_token:
+            health.extra_checks["GitHub"] = agent.git.check
         music = google = None
         if (spotify := connected(accounts.spotify(config), config, health)) is not None:
             music = Music(spotify, config.spotify_speaker)

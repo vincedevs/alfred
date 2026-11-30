@@ -1,5 +1,7 @@
 """What Alfred remembers.
 
+- Your profile, ~/.alfred/profile.md: facts about you that you write yourself ("Name:
+  ..."), read into every prompt. A template is made at the first start.
 - Facts about you, in the database: each with when it was learned, where it came from
   (you said "remember", or it was learned from a conversation) and when it was last used.
   The newest go into every prompt; recall finds the rest.
@@ -24,6 +26,12 @@ from alfred.db import Database, Fact
 from alfred.health import Health, claude_problem
 
 FACTS_IN_PROMPTS = 30  # newest facts every prompt gets; recall finds the older ones
+PROFILE = """\
+# About you: facts Alfred reads before every conversation and task. Facts only: how he
+# works is set in .env and his skills. One per line; lines starting with # aren't read.
+Name:
+Nickname:
+"""
 LESSONS_IN_PROMPTS = 20  # newest lessons for the project the agent works in
 TOO_SHORT_TO_LEARN = 8  # words you said: "thanks, Alfred" isn't worth a model call
 COMMON_WORDS = set(
@@ -90,14 +98,28 @@ class Memory:
         return {"facts": [fact.text for fact in matching], "history": history}
 
     def prompt_text(self) -> str:
-        """The newest facts, as a section for prompts (empty when there are none)."""
+        """The profile and the newest facts, as sections for prompts (empty when none)."""
+        text = self.profile_text()
         facts = self.about_user()
         if not facts:
-            return ""
+            return text
         lines = "\n".join(f"- {fact.text}" for fact in facts[-FACTS_IN_PROMPTS:])
         older = len(facts) - FACTS_IN_PROMPTS
         more = f"\n({older} older facts: recall finds them.)" if older > 0 else ""
-        return f"\n\n## What you know about the user\n{lines}{more}"
+        return f"{text}\n\n## What you know about the user\n{lines}{more}"
+
+    def profile_text(self) -> str:
+        """The filled-in lines of the profile; read each time, so edits count at once."""
+        try:
+            lines = self._config.profile_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return ""
+        filled = [
+            line.strip()
+            for line in lines
+            if line.strip() and not line.lstrip().startswith("#") and not line.strip().endswith(":")
+        ]
+        return "\n\n## The user\n" + "\n".join(filled) if filled else ""
 
     async def learn(self, transcript: list[str]) -> None:
         """Keep what's worth keeping from a conversation. Never raises."""
@@ -164,3 +186,12 @@ def main() -> None:
             where = f" in {fact.project}" if fact.project else ""
             print(f"{fact.id:>4}  {fact.text}  ({fact.source}{where}, {learned})")
     db.close()
+
+
+def make_profile(config: Config) -> None:
+    """The profile template, the first time only: never over what you wrote."""
+    path = config.profile_path
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(PROFILE, encoding="utf-8")
+        logger.info(f"Made {path}: fill in your name so Alfred knows you")

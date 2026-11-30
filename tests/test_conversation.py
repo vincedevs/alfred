@@ -169,6 +169,46 @@ def test_the_delegate_hands_work_to_the_agent(tmp_path):
     asyncio.run(main())
 
 
+def test_a_yes_or_no_question_takes_only_yes_always_or_no(tmp_path):
+    async def main():
+        _, questions, _, tools = services(tmp_path, None)
+        params = Params()
+        asking = asyncio.create_task(questions.ask(9, "approve", "May I delete it?"))
+        await asyncio.sleep(0.01)
+        wordy = "Yes. The user already said to delete both."  # was taken as a no
+        await tools["answer_task"](params, task_id=9, answer=wordy)
+        assert "exactly" in params.result["note"] and not asking.done()
+        await tools["answer_task"](params, task_id=9, answer="Yes.")
+        assert await asking == "Yes."
+        clarify = asyncio.create_task(questions.ask(9, "clarify", "Which repository?"))
+        await asyncio.sleep(0.01)
+        await tools["answer_task"](params, task_id=9, answer="The bakery one")
+        assert await clarify == "The bakery one"
+
+    asyncio.run(main())
+
+
+def test_a_waiting_question_isnt_answered_by_stopping_the_task(tmp_path):
+    async def run(task_id, project, request, resuming):
+        await asyncio.sleep(60)
+
+    async def main():
+        _, questions, agent, tools = services(tmp_path, run)
+        params = Params()
+        task_id = agent.start("delete the repos", "general")
+        asking = asyncio.create_task(questions.ask(task_id, "approve", "May I delete them?"))
+        await asyncio.sleep(0.01)
+        await tools["stop_task"](params, task_id=task_id)
+        assert params.result["stopped"] is False and "answer_task" in params.result["note"]
+        await tools["stop_task"](params, task_id=task_id, confirm=True)  # they said stop
+        assert params.result["stopped"] is True and "didn't finish" in params.result["note"]
+        asking.cancel()
+        await tools["answer_task"](params, task_id=task_id, answer="yes")
+        assert "don't say it was" in params.result["note"]  # nothing was waiting any more
+
+    asyncio.run(main())
+
+
 def test_memory_and_skills_tools(tmp_path):
     async def main():
         _, _, _, tools = services(tmp_path, None)

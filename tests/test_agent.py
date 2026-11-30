@@ -152,12 +152,11 @@ def test_the_options_the_agent_runs_with(tmp_path, monkeypatch):
     for text in ("npm test", "Likes uv", "npm ci before", "Project: portfolio"):
         assert text in options.system_prompt
     assert "github.com" in options.sandbox["network"]["allowedDomains"]
-    assert options.env["GH_TOKEN"] == "github_pat_x"
+    assert "github_pat_x" not in str(options.env)  # GitHub is reached by the tools, not the shell
 
 
-def test_git_is_signed_in_and_ignores_caches(tmp_path):
-    env = agent_environment(tmp_path, "tok", tmp_path / "gitignore")
-    pairs = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(2)}
-    assert pairs["core.excludesFile"] == str(tmp_path / "gitignore")
-    assert pairs["credential.https://github.com.helper"] == "!gh auth git-credential"
-    assert "GH_TOKEN" not in agent_environment(tmp_path, None, tmp_path / "gitignore")
+def test_the_shell_ignores_caches_and_has_no_github_token(tmp_path):
+    env = agent_environment(tmp_path, tmp_path / "gitignore")
+    assert env["GIT_CONFIG_COUNT"] == "1"
+    assert env["GIT_CONFIG_VALUE_0"] == str(tmp_path / "gitignore")
+    assert "GH_TOKEN" not in env and env["UV_CACHE_DIR"] == str(tmp_path / ".cache" / "uv")

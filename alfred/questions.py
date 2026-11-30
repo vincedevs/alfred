@@ -16,6 +16,12 @@ QUESTION_TIMEOUT = 5 * 60  # seconds; a voice assistant shouldn't leave things h
 YES = {"yes", "y", "yeah", "yep", "approved"}  # anything else is a no
 
 
+def is_decision(answer: str | None) -> bool:
+    """A plain yes, always or no: what a yes-or-no question takes."""
+    word = (answer or "").strip().lower().rstrip(".!")
+    return word in YES or word in ("always", "no", "n", "nope")
+
+
 def is_yes(answer: str | None) -> bool:
     return (answer or "").strip().lower().rstrip(".!") in YES
 

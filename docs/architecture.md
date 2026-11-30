@@ -17,7 +17,7 @@ mic ─► wake word ─► GPT-Live (voice) ─► delegate ─► tools ─►
 | Audio | `audio`, `transport`, `wakeword` | One duplex stream with echo cancellation; the local "Hey Alfred" |
 | Conversation | `voice`, `idle`, `announcer` | A GPT-Live session; closing when quiet; speaking up about tasks and reminders |
 | Delegate tools | `tools` | What GPT-Live's delegate calls: hand work over, answer, memory, reminders, skills |
-| Agent | `agent`, `projects`, `permissions`, `questions`, `audit` | Claude doing the work, in project folders, within three rules; deep research through researchers (in parallel) and a fact-checker, its subagents |
+| Agent | `agent`, `projects`, `permissions`, `questions`, `audit`, `repo` | Claude doing the work, in project folders, within three rules; git and GitHub through the git tool; deep research through researchers (in parallel) and a fact-checker, its subagents |
 | Memory | `memory`, `db` | Facts, the agent's lessons and history in SQLite; learning after each conversation |
 | Reminders | `reminders` | Reminders, timers and alarms in SQLite; the wake loop speaks up (and rings) when one is due |
 | Skills | `skills` | A git-tracked plugin folder the agent loads natively |
@@ -57,7 +57,9 @@ mic ─► wake word ─► GPT-Live (voice) ─► delegate ─► tools ─►
 - **Memory is a database,** not a file: facts can be searched, de-duplicated, corrected and
   traced to their source, in one store with the history.
 - **Permissions are code,** checked before every tool call, so nothing the agent reads can
-  change them. The OS sandbox adds a second wall for shell commands.
+  change them. The OS sandbox adds a second wall for shell commands; it can't write `.git`,
+  so git runs in the git tool, outside it, with fixed arguments and no hooks, and gh
+  (which can't check certificates in the Mac sandbox) in the github tool.
 
 ## Running as a service
 

@@ -12,7 +12,9 @@ def commits(root):
     return out.stdout.strip().splitlines()
 
 
-STARTERS = ["answering-from-documents", "deep-research", "writing-skills"]
+STARTERS = [
+    "answering-from-documents", "deep-research", "publishing-a-website", "writing-skills",
+]  # fmt: skip
 
 
 def test_skills_start_with_the_starter_skills(tmp_path):
@@ -20,7 +22,7 @@ def test_skills_start_with_the_starter_skills(tmp_path):
     manifest = json.loads((skills.root / ".claude-plugin" / "plugin.json").read_text())
     assert manifest["name"] == "alfred"
     assert [s["name"] for s in skills.list()] == STARTERS
-    assert "teaches you" in skills.list()[2]["use_when"]
+    assert "teaches you" in skills.list()[3]["use_when"]
     assert "research" in skills.list()[1]["use_when"]
     assert len(commits(skills.root)) == 1
     Skills(skills.root)  # opening it again changes nothing

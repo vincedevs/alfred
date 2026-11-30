@@ -82,7 +82,7 @@ def test_the_users_own_words_are_searched_by_keyword_too(tmp_path):
         await ready(library, "notes.pdf", pdf_bytes(tmp_path, NOTES))
         searched = []
         real = library._by_keyword
-        library._by_keyword = lambda text, doc: searched.append(text) or real(text, doc)
+        library._by_keyword = lambda text, *rest: searched.append(text) or real(text, *rest)
         found = await library.search("payment", words="INV-2025-0042")  # as they said it
         assert found[0]["location"] == "page 1" and "INV-2025-0042" in searched[0]
 
@@ -153,3 +153,35 @@ def test_voyage_is_asked_the_documented_way(monkeypatch):
     assert sent["url"] == "https://api.voyageai.com/v1/rerank" and sent["auth"] == "Bearer pa-k"
     body = json.loads(sent["body"])
     assert body["model"] == "rerank-3-lite" and body["documents"] == ["a", "b"]
+
+
+def test_big_files_of_records_are_searched_by_keyword_and_rank_behind_documents(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(library_module, "RECORDS_FROM_MB", 0)  # any log counts as records
+    embedded = []
+
+    async def embed(texts):
+        embedded.extend(texts)
+        return await fake_embedder(texts)
+
+    log = "".join(f"{n} dispatch hold on Ibayon Reach released by mirror\n" for n in range(400))
+
+    async def main():
+        library = Library(tmp_path / "library", fake_vision, Limits(max_mb=5), embed, "fake")
+        library.start()
+        try:
+            doc = await ready(library, "notes.pdf", pdf_bytes(tmp_path, NOTES))
+            records = await ready(library, "gateway.log", log.encode())
+            assert records.records and not doc.records
+            assert not any("gateway.log" in text for text in embedded)  # never embedded
+            assert await library.embed_missing() == 0  # nor caught up later
+            found = await library.search("Mindanao dispatch hold")
+            assert found[0]["document"] == "notes.pdf"  # the document leads
+            assert any(hit["document"] == "gateway.log" for hit in found)  # the log still there
+            one = await library.search("released by mirror", document="gateway.log")
+            assert one and all(hit["document"] == "gateway.log" for hit in one)
+        finally:
+            await library.stop()
+
+    asyncio.run(main())

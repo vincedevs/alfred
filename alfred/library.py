@@ -38,6 +38,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from itertools import zip_longest
@@ -88,6 +89,11 @@ READ_AT_MOST = 24_000  # characters read_document returns at once
 LOOSE_MATCH = 0.9  # how much of a quote must line up on a scanned page
 DIMENSIONS = 1024  # numbers per embedding
 EMBED_AT_ONCE = 64  # chunks per embeddings call
+RECORD_FILES = ROWS | {".log", ".tsv", ".jsonl"}  # rows and lines, not prose
+RECORDS_FROM_MB = 10  # such a file this big is records: found by keyword, never embedded
+# (a 1 GB log is a million lines: hours of embedding and about $40, for lines that keyword
+# search and find_text already find exactly)
+RECORDS_WEIGHT = 0.5  # records count half in a search of every file, so documents lead
 FOUND_EACH_WAY = 40  # candidates from each search before the rankings are merged
 FUSION_K = 60  # reciprocal rank fusion: score = sum of 1 / (60 + rank)
 RERANK_AT_MOST = 60  # merged candidates the re-ranker sees (when it's on)
@@ -96,6 +102,7 @@ FOUND_AT_MOST = 200  # hits find_text lists (it still counts them all)
 FIND_SECONDS = 10.0  # find_text stops after this; narrow it to one file
 PATTERN_AT_MOST = 200  # characters in a find_text pattern
 LISTED_IN_PROMPTS = 40  # more files than this: a summary instead of every name
+NAMES_IN_PROMPTS = 100  # names from the files GPT-Live is told, the commonest first
 RETRY_SECONDS = 20  # a failed Claude call is tried once more after this
 RECHECK_SECONDS = 600  # paused files (daily scan limit) are looked at again this often
 
@@ -112,7 +119,8 @@ CREATE TABLE IF NOT EXISTS documents (
     bytes       INTEGER NOT NULL DEFAULT 0,
     approved    INTEGER NOT NULL DEFAULT 0, -- yes to reading a large scan
     later       INTEGER NOT NULL DEFAULT 0, -- its pictures are read after every file's text
-    about       TEXT                        -- one line on what it is; NULL: not written yet
+    about       TEXT,                       -- one line on what it is; NULL: not written yet
+    names       TEXT                        -- names in it, "; " between; NULL: not written yet
 );
 CREATE TABLE IF NOT EXISTS parts (            -- the text at each location, in order
     doc_id      TEXT NOT NULL,
@@ -140,8 +148,9 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 # Vision: page images in, their text out (one string per image, in order).
 Vision = Callable[[list[Path]], Awaitable[list[str]]]
-# Describer: (name, opening text) per file in, one line on what each file is out.
-Describer = Callable[[list[tuple[str, str]]], Awaitable[list[str]]]
+# Describer: (name, opening text) per file in; per file out, one line on what it is, or
+# {"about": that line, "names": [the names in it]}.
+Describer = Callable[[list[tuple[str, str]]], Awaitable[list[str | dict]]]
 # Reranker: a query and passages in, one relevance score per passage out (higher: better).
 Reranker = Callable[[str, list[str]], Awaitable[list[float]]]
 # Embedder: texts in, one embedding (DIMENSIONS numbers) per text out.
@@ -185,6 +194,7 @@ class Document:
     approved: int = 0
     later: int = 0
     about: str | None = None
+    names: str | None = None
 
     @property
     def suffix(self) -> str:
@@ -201,6 +211,12 @@ class Document:
         """The file to open: the converted copy of an old Office file, else the file."""
         copy = self.converted
         return str(copy) if copy and copy.exists() else self.path
+
+    @property
+    def records(self) -> bool:
+        """A big file of rows or log lines: searched by keyword only, and ranked behind
+        documents when every file is searched."""
+        return self.suffix in RECORD_FILES and self.bytes >= RECORDS_FROM_MB << 20
 
     @property
     def media(self) -> Path:
@@ -281,6 +297,7 @@ class Library:
             ("approved", number),
             ("later", number),
             ("about", "TEXT"),
+            ("names", "TEXT"),
         ):
             if column not in have:
                 self._conn.execute(f"ALTER TABLE documents ADD COLUMN {column} {kind}")
@@ -372,6 +389,20 @@ class Library:
                 f"- {doc.name}{brief(doc)}{about(doc) if with_about else ''}" for doc in newest
             )
             + "\nFind the rest with list_documents and search_documents."
+        )
+
+    def names_text(self) -> str:
+        """For GPT-Live: the names in the user's files, so it hears "Kalinaw" as Kalinaw."""
+        counts = Counter(
+            name for doc in self.documents() if doc.names for name in doc.names.split("; ")
+        )
+        names = [name for name, _ in counts.most_common(NAMES_IN_PROMPTS)]
+        if not names:
+            return ""
+        return (
+            "\n\n## Names in the user's files\nWhat sounds like one of these is that name: "
+            + ", ".join(names)
+            + "."
         )
 
     def waiting_text(self) -> str:
@@ -624,6 +655,7 @@ class Library:
         """Wait for the meaning index to catch up with what has been read."""
         while self._embedding:
             await asyncio.gather(*self._embedding, return_exceptions=True)
+            self._embedding.difference_update([t for t in list(self._embedding) if t.done()])
 
     def _enqueue(self, doc_id: str, later: bool = False) -> None:
         if not self._loop or (doc_id, later) in self._queued:
@@ -692,9 +724,14 @@ class Library:
             self._describing = asyncio.create_task(self._describe_all(), name="describe")
 
     async def _describe_all(self) -> None:
-        """One line on what each ready file is, DESCRIBE_AT_ONCE files per call, behind
-        the reading. A file Claude says nothing about gets "" (not asked again)."""
-        while todo := [d for d in self.documents() if d.status == "ready" and d.about is None]:
+        """One line on what each ready file is and the names in it, DESCRIBE_AT_ONCE files
+        per call, behind the reading. A file Claude says nothing about gets "" (not asked
+        again); one described before names were kept is described again, once."""
+        while todo := [
+            d
+            for d in self.documents()
+            if d.status == "ready" and (d.about is None or d.names is None)
+        ]:
             batch = todo[:DESCRIBE_AT_ONCE]
             openings = [(d.name, self._opening(d)) for d in batch]
             try:
@@ -703,7 +740,15 @@ class Library:
                 logger.warning(f"Library: couldn't describe files: {error}")
                 return
             for doc, line in zip_longest(batch, lines[: len(batch)], fillvalue=""):
-                self._set(doc.id, about=" ".join(str(line).split())[:200])
+                said = line if isinstance(line, dict) else {"about": line}
+                names = said.get("names") or []
+                names = names.split(",") if isinstance(names, str) else names
+                names = [" ".join(str(n).replace(";", ",").split()) for n in names]
+                self._set(
+                    doc.id,
+                    about=" ".join(str(said.get("about") or "").split())[:200],
+                    names="; ".join(n for n in names if n)[:600],
+                )
 
     def _opening(self, doc: Document) -> str:
         parts = self._parts(doc.id)
@@ -984,10 +1029,18 @@ class Library:
     async def _store(self, doc: Document, first: int, parts: list[Part]) -> None:
         """Keep the parts and their chunks (searchable by keyword at once), and embed the
         chunks for meaning search in the background. Nothing for a file deleted meanwhile."""
+        new = await asyncio.to_thread(self._insert, doc, first, parts)  # off the voice's loop
+        if new and self.vectors and not doc.records:
+            task = asyncio.create_task(self._embed_slowly(new))
+            self._embedding.add(task)
+            task.add_done_callback(self._embedding.discard)
+
+    def _insert(self, doc: Document, first: int, parts: list[Part]) -> list[tuple[int, str]]:
+        """Write the parts and their chunks; returns the new chunks (rowid, text)."""
         new: list[tuple[int, str]] = []
         with self._lock:
             if not self._conn.execute("SELECT 1 FROM documents WHERE id = ?", (doc.id,)).fetchone():
-                return
+                return []
             for ord_, part in enumerate(parts, start=first):
                 self._conn.execute(
                     "INSERT OR REPLACE INTO parts (doc_id, ord, location, text, scanned) "
@@ -1002,10 +1055,7 @@ class Library:
                     )
                     new.append((cursor.lastrowid, f"{label}\n{chunk}"))
             self._conn.commit()
-        if new and self.vectors:
-            task = asyncio.create_task(self._embed_slowly(new))
-            self._embedding.add(task)
-            task.add_done_callback(self._embedding.discard)
+        return new
 
     async def _embed_slowly(self, rows: list[tuple[int, str]]) -> None:
         async with self._embed_slots:
@@ -1023,26 +1073,28 @@ class Library:
             except Exception as error:
                 logger.warning(f"Library: couldn't embed ({error}); keyword search meanwhile")
                 return False
-            with self._lock:  # delete first: vec0 ignores OR REPLACE, and two embeddings of
-                # the same chunks can race (a file's own, and the idle catch-up)
-                self._conn.executemany(
-                    "DELETE FROM vectors WHERE rowid = ?", [(r,) for r, _ in batch]
-                )
-                self._conn.executemany(
-                    "INSERT INTO vectors (rowid, embedding) VALUES (?, ?)",
-                    [(rowid, packed(v)) for (rowid, _), v in zip(batch, vectors, strict=True)],
-                )
-                self._conn.commit()
+            await asyncio.to_thread(self._save_vectors, batch, vectors)  # off the voice's loop
         return True
+
+    def _save_vectors(self, batch: list[tuple[int, str]], vectors: list[list[float]]) -> None:
+        packed_ = [(rowid, packed(v)) for (rowid, _), v in zip(batch, vectors, strict=True)]
+        with self._lock:  # delete first: vec0 ignores OR REPLACE, and two embeddings of the
+            # same chunks can race (a file's own, and the idle catch-up)
+            self._conn.executemany("DELETE FROM vectors WHERE rowid = ?", [(r,) for r, _ in batch])
+            self._conn.executemany("INSERT INTO vectors (rowid, embedding) VALUES (?, ?)", packed_)
+            self._conn.commit()
 
     async def embed_missing(self, at_most: int = 2000) -> int:
         """Embed chunks that have no embedding yet. Returns how many were done."""
         if not self.vectors:
             return 0
-        rows = self._sql(
+        records = [d.id for d in self.documents() if d.records]
+        marks = ",".join("?" * len(records))
+        rows = await asyncio.to_thread(
+            self._sql,
             "SELECT rowid, label, text FROM chunks WHERE rowid NOT IN (SELECT rowid FROM vectors) "
-            "LIMIT ?",
-            (at_most,),
+            f"AND doc_id NOT IN ({marks}) LIMIT ?",
+            (*records, at_most),
         )
         missing = [(r["rowid"], f"{r['label']}\n{r['text']}") for r in rows]
         return len(missing) if missing and await self._embed(missing) else 0
@@ -1057,26 +1109,25 @@ class Library:
         Keyword only when embeddings are off. words: the user's own words (Taglish, names,
         numbers, as said), searched by keyword alongside `query`, which is in English."""
         doc = self.find(document) if document else None
-        ranked = [self._by_keyword(f"{query} {words}", doc)]
+        keywords = f"{query} {words}"
+        records = [] if doc else [d.id for d in self.documents() if d.records]
+        # (ranking, weight): with every file searched, documents and records are searched
+        # apart, so a million log lines can't push the documents out of the candidates
+        ranked = [(await asyncio.to_thread(self._by_keyword, keywords, doc, records), 1.0)]
+        if records:
+            found = await asyncio.to_thread(self._by_keyword, keywords, None, records, True)
+            ranked.append((found, RECORDS_WEIGHT))
         if self.vectors and self._embedder:
             try:
-                ranked.append(await self._by_meaning(query, doc))
+                ranked.append((await self._by_meaning(query, doc), 1.0))  # records: none
             except Exception as error:
                 logger.warning(f"Library: meaning search failed ({error}); keyword only")
         scores: dict[int, float] = {}
-        for ranking in ranked:
+        for ranking, weight in ranked:
             for rank, rowid in enumerate(ranking):
-                scores[rowid] = scores.get(rowid, 0) + 1 / (FUSION_K + rank + 1)
+                scores[rowid] = scores.get(rowid, 0) + weight / (FUSION_K + rank + 1)
         wanted = RERANK_AT_MOST if self._reranker else limit
-        rows, seen = [], set()
-        for rowid in sorted(scores, key=scores.get, reverse=True):
-            row = self._sql("SELECT doc_id, ord, label, text FROM chunks WHERE rowid = ?", (rowid,))
-            if not row or (row[0]["doc_id"], row[0]["ord"]) in seen:
-                continue  # one passage per location: the best one
-            seen.add((row[0]["doc_id"], row[0]["ord"]))
-            rows.append(row[0])
-            if len(rows) == wanted:
-                break
+        rows = await asyncio.to_thread(self._best_rows, scores, wanted)
         rows = await self._reranked(query, rows)
         found = []
         for row in rows[:limit]:
@@ -1171,20 +1222,44 @@ class Library:
             yield from rows
             after = rows[-1]["rowid"]
 
-    def _by_keyword(self, query: str, doc: Document | None) -> list[int]:
+    def _best_rows(self, scores: dict[int, float], wanted: int) -> list:
+        """The best-scored chunks, one per location (the best one)."""
+        rows, seen = [], set()
+        for rowid in sorted(scores, key=scores.get, reverse=True):
+            row = self._sql("SELECT doc_id, ord, label, text FROM chunks WHERE rowid = ?", (rowid,))
+            if not row or (row[0]["doc_id"], row[0]["ord"]) in seen:
+                continue
+            seen.add((row[0]["doc_id"], row[0]["ord"]))
+            rows.append(row[0])
+            if len(rows) == wanted:
+                break
+        return rows
+
+    def _by_keyword(
+        self, query: str, doc: Document | None, records: list[str] = (), in_records=False
+    ) -> list[int]:
+        """Keyword matches, best first: in one file (doc), else in the documents, or with
+        in_records in the record files only."""
         words = words_in(query)
         if not words:
             return []
-        sql = (
-            "SELECT rowid FROM chunks WHERE chunks MATCH ?"
-            + (" AND doc_id = ?" if doc else "")
-            + " ORDER BY bm25(chunks, 2.0, 1.0) LIMIT ?"
-        )
-        args = [" OR ".join(f'"{w}"' for w in words), *([doc.id] if doc else []), FOUND_EACH_WAY]
-        return [row[0] for row in self._sql(sql, args)]
+        marks = ",".join("?" * len(records))
+        where = (
+            " AND doc_id = ?" if doc
+            else f" AND doc_id {'IN' if in_records else 'NOT IN'} ({marks})" if records
+            else ""
+        )  # fmt: skip
+        order = " ORDER BY bm25(chunks, 2.0, 1.0) LIMIT ?"
+        sql = f"SELECT rowid FROM chunks WHERE chunks MATCH ?{where}{order}"
+        args = [" OR ".join(f'"{w}"' for w in words)]
+        args += [doc.id] if doc else list(records)
+        return [row[0] for row in self._sql(sql, [*args, FOUND_EACH_WAY])]
 
     async def _by_meaning(self, query: str, doc: Document | None) -> list[int]:
         (vector,) = await self._embedder([query])
+        return await asyncio.to_thread(self._nearest, vector, doc)
+
+    def _nearest(self, vector: list[float], doc: Document | None) -> list[int]:
         many = FOUND_EACH_WAY * (5 if doc else 1)  # one file: look wider, then keep its own
         rows = self._sql(
             "SELECT rowid FROM vectors WHERE embedding MATCH ? AND k = ? ORDER BY distance",
@@ -2136,11 +2211,13 @@ def claude_describer(model: str) -> Describer:
 
     instructions = (
         "For each file, write one line of at most 20 words: what it is, who or what it "
-        'concerns, and its date if shown ("Lease for Unit 4B, Makati, signed March 2024"). '
-        'Reply with only a JSON object: {"1": "...", "2": "..."}, one per file, in order.'
+        'concerns, and its date if shown ("Lease for Unit 4B, Makati, signed March 2024"), '
+        "and up to 12 names in it, spelled as there: people, organisations, places, sites, "
+        'products, projects and codes. Reply with only a JSON object: {"1": {"about": "...", '
+        '"names": ["..."]}, "2": ...}, one per file, in order.'
     )
 
-    async def describe(files: list[tuple[str, str]]) -> list[str]:
+    async def describe(files: list[tuple[str, str]]) -> list[str | dict]:
         listing = "\n\n".join(
             f"=== {n} === {name}\n{opening}" for n, (name, opening) in enumerate(files, 1)
         )
@@ -2157,7 +2234,7 @@ def claude_describer(model: str) -> Describer:
             if isinstance(message, ResultMessage):
                 answer = message.result or ""
         lines = json.loads(answer[answer.find("{") : answer.rfind("}") + 1] or "{}")
-        return [str(lines.get(str(n), "")) for n in range(1, len(files) + 1)]
+        return [lines.get(str(n)) or "" for n in range(1, len(files) + 1)]
 
     return describe
 

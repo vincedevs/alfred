@@ -48,11 +48,18 @@ def test_values_are_parsed():
         {"ALFRED_ECHO_CANCELLATION": "maybe"},
         {"ALFRED_TIMEZONE": "Mars/Base"},
         {"ALFRED_WEB_PORT": "80"},
+        {"ALFRED_TRUST": "push,force-push"},
     ],
 )
 def test_bad_values_are_rejected(setting):
     with pytest.raises(ConfigError, match=next(iter(setting))):
         load_config(KEY | setting)
+
+
+def test_trust_lists_kinds_of_action():
+    assert load_config(KEY).trust == frozenset()  # every kind asked
+    trust = load_config(KEY | {"ALFRED_TRUST": " Push, github,pages ,"}).trust
+    assert trust == {"push", "github", "pages"}
 
 
 def test_the_github_token_stays_secret():

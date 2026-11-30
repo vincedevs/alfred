@@ -2,21 +2,25 @@
 nothing the agent reads (a web page, a README) can change them.
 
     free    work inside the current project, the web, reading skills and the library,
-            local git, any other sandboxed command
-    ask     anything public or hard to undo: pushing, publishing, merging, deleting
-            files, installing system software, sending data out, saving a skill
+            local git, reading GitHub, any other sandboxed command
+    ask     anything public or hard to undo: pushing, creating a GitHub repository,
+            publishing a site or package, deleting files, installing system software,
+            sending data out, saving a skill
     never   secrets outside the project (keys, SSH, Alfred's own settings), sudo,
-            leaving the sandbox
+            leaving the sandbox, writing a repository's .git folder by hand
 
 "Ask" pauses the task until you answer out loud; anything but a clear yes is a no. The
 question is in plain words: what kind of action it is (decided here, not by the agent),
 and what for (the agent's own description); the exact command is shown on screen.
 "Always" is a yes for that kind of action (pushing, say) in that project until midnight,
-or until Alfred restarts. Force-pushing is a kind of its own. Every decision goes to the
-audit log. Shell commands also run in the operating system's
-sandbox (agent.py), which keeps their writes inside the project.
+or until Alfred restarts. Kinds listed in ALFRED_TRUST (config.TRUSTABLE) aren't asked
+at all; discarding changes, deleting on GitHub and running a script from the web always
+are, and nothing force-pushes. Every decision goes to the audit log. Shell commands also
+run in the operating system's sandbox (agent.py), which keeps their writes inside the
+project; git and gh that reach GitHub run in the git and github tools (repo.py).
 """
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -27,8 +31,9 @@ from loguru import logger
 
 from alfred import display
 from alfred.audit import AuditLog
-from alfred.config import PROJECT_ROOT
+from alfred.config import PROJECT_ROOT, TRUSTABLE
 from alfred.questions import Questions, is_always, is_yes
+from alfred.repo import gh_args, repo_names
 
 FREE_TOOLS = {"WebSearch", "WebFetch", "Skill", "TodoWrite", "TaskStop", "Agent"} | {
     f"mcp__alfred__{name}"
@@ -45,16 +50,32 @@ NEVER = re.compile(
     + rf"|{re.escape(str(PROJECT_ROOT))}",
     re.IGNORECASE,
 )
+GIT_TOOL = "mcp__alfred__git"
+# The sandbox can't write .git: these go through the git tool (and its questions) instead.
+GIT_WRITES = re.compile(
+    r"\bgit\s+(?:-[Cc]\s+\S+\s+)*"
+    r"(init|clone|add|commit|push|pull|fetch|switch|checkout|merge|remote|config)\b"
+)
+GIT_ASKS = {
+    "push": "push",
+    "create_repo": "github",
+    "publish_pages": "pages",
+    "delete_repo": "github-delete",
+}
+GITHUB_TOOL = "mcp__alfred__github"
+SHELL_GH = re.compile(r"\bgh\s+[a-z]")  # gh can't reach GitHub from the sandbox on a Mac
+# The github tool runs gh outside the sandbox, so only these groups: never auth, secret,
+# ssh-key, gpg-key, config, extension, alias or codespace (logins, keys, other programs).
+GH_GROUPS = {"repo", "pr", "issue", "release", "run", "workflow", "gist", "label", "search",
+             "api", "status"}  # fmt: skip
+GH_READS = {"view", "list", "status", "diff", "checks", "download", "clone", "watch"}
+GH_NOUNS = {"pr": "pull request", "repo": "repository", "run": "workflow run"}
+GH_API_VALUES = {  # gh api's options followed by a value
+    "-X", "--method", "-H", "--header", "-f", "-F", "--field", "--raw-field", "--input",
+    "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview",
+}  # fmt: skip
 ASK = [  # (kind, pattern): the first match names the kind, for "always" answers
-    ("force-push", r"\bgit\s+push\b.*(\s-\w*f|--force)"),
-    ("push", r"\bgit\s+push\b"),
     ("undo", r"\bgit\s+reset\s+--hard\b|\bgit\s+clean\b|\bgit\s+branch\s+-D\b"),
-    (
-        "github",
-        r"\bgh\s+(pr|repo|release|issue|gist|secret|workflow)\s+"
-        r"(create|merge|delete|edit|close|comment|review|fork|rename|archive|run|set)\b"
-        r"|\bgh\s+api\b.*(-X|--method)\s*(POST|PUT|PATCH|DELETE)",
-    ),
     ("delete", r"\brm\s+(-\w*[rf]\w*\s+)+|\bshred\b"),
     (
         "install",
@@ -62,13 +83,19 @@ ASK = [  # (kind, pattern): the first match names the kind, for "always" answers
         r"|\bnpm\s+(i|install)\s+(-g|--global)\b",
     ),
     ("publish", r"\b(npm|pnpm|yarn|uv|twine)\s+publish\b"),
-    ("send", r"\bcurl\b.*(-X\s*(POST|PUT|PATCH|DELETE)|--data|-d\s|-F\s)"),
+    (  # -d and -F, not -D (save the headers) or -f (fail quietly)
+        "send",
+        r"\bcurl\b.*(-X\s*(POST|PUT|PATCH|DELETE)|--data|--form|--upload-file|(?-i:\s-[A-Za-z]*[dFT]\s))",
+    ),
     ("run-download", r"\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b"),
 ]
 ASK = [(kind, re.compile(pattern, re.IGNORECASE)) for kind, pattern in ASK]
 SAID = {  # each kind, as Alfred asks about it
-    "force-push": "force-push, overwriting history on GitHub",
     "push": "push to GitHub",
+    "pages": "publish the site with GitHub Pages",
+    "github-delete": "delete something on GitHub",  # these three are never trusted
+    "github-api": "change something on GitHub through its API",
+    "github-access": "change who can see a GitHub repository",
     "undo": "throw away changes in git",
     "github": "change something on GitHub",
     "delete": "delete files",
@@ -96,6 +123,10 @@ def decide(
         return _decide_file(tool, tool_input, project, skills, library)
     if tool == "Bash":
         return _decide_command(tool_input)
+    if tool == GIT_TOOL:
+        return _decide_git(tool_input)
+    if tool == GITHUB_TOOL:
+        return _decide_github(tool_input, project)
     if tool == "mcp__alfred__serve_app":  # runs outside the sandbox
         return Decision(
             "ask", "start the app so you can try it", "app", tool_input.get("command", "")
@@ -112,6 +143,8 @@ def _decide_file(
     raw = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path")
     path = (project / Path(raw).expanduser()).resolve() if raw else project.resolve()
     if path.is_relative_to(project.resolve()):
+        if tool in WRITE_TOOLS and ".git" in path.relative_to(project.resolve()).parts:
+            return Decision("deny", "a repository's .git folder changes only through the git tool")
         return Decision("allow", "inside the project")
     if path.is_relative_to(skills.resolve()):
         if tool not in WRITE_TOOLS:
@@ -134,12 +167,95 @@ def _decide_command(tool_input: dict) -> Decision:
         return Decision("deny", "commands run in the sandbox")
     if NEVER.search(command):
         return Decision("deny", "that touches secrets or needs admin rights")
+    if GIT_WRITES.search(command):
+        return Decision("deny", "the shell can't write .git: use the git tool for that")
+    if SHELL_GH.search(command):
+        return Decision("deny", "your shell has no gh: use the github tool")
     for kind, pattern in ASK:
         if pattern.search(command):
             why = (tool_input.get("description") or "").strip().rstrip(".")[:120]
             said = SAID[kind] + (f", to {why[:1].lower()}{why[1:]}" if why else "")
             return Decision("ask", said, kind, command)
     return Decision("allow", "a sandboxed command")
+
+
+def _decide_git(tool_input: dict) -> Decision:
+    kind = GIT_ASKS.get(tool_input.get("action", ""))
+    if not kind:
+        return Decision("allow", "local git")
+    said = SAID[kind]
+    if kind == "github":
+        said = f"create the GitHub repository {tool_input.get('name') or 'for this project'}"
+        said += " (private)" if tool_input.get("private") else ""
+    if kind == "github-delete":
+        repos = repo_names(tool_input)
+        which = "repositories" if len(repos) > 1 else "repository"
+        said = f"permanently delete the GitHub {which} {' and '.join(repos) or '(none named)'}"
+    return Decision("ask", said, kind, json.dumps(tool_input, ensure_ascii=False))
+
+
+def _decide_github(tool_input: dict, project: Path) -> Decision:
+    args = gh_args(tool_input)
+    group = args[0] if args else ""
+    if group not in GH_GROUPS:
+        return Decision("deny", f"gh {group} isn't allowed (it reaches logins, keys or programs)")
+    words = [a for a in args[1:] if not a.startswith("-")]
+    verb = words[0] if words and group not in ("api", "search", "status") else ""
+    target = words[1] if len(words) > 1 else ""
+    if any(a in ("--hostname", "--web", "-w") or a.startswith("--hostname=") for a in args):
+        return Decision("deny", "GitHub only, and there's no browser here")
+    endpoint = _api_endpoint(args) if group == "api" else ""
+    for arg in args[1:]:
+        if arg == endpoint:  # an api endpoint may start with /
+            continue
+        for value in {arg, arg.split("=", 1)[-1]}:
+            value = value.removeprefix("@")
+            if not value:
+                continue
+            path = (project / Path(value).expanduser()).resolve()  # a link is followed
+            named = value.startswith(("/", "~")) or ".." in Path(value).parts or path.exists()
+            if named and not path.is_relative_to(project.resolve()):
+                return Decision("deny", "files given to gh must be in the project")
+    detail = "gh " + " ".join(args)
+    if group == "api":
+        method = _api_method(args)
+        if method == "GET":
+            return Decision("allow", "reading GitHub")
+        if method == "DELETE":
+            return Decision("ask", f"delete on GitHub: {endpoint}", "github-delete", detail)
+        return Decision("ask", f"{SAID['github-api']} ({method} {endpoint})", "github-api", detail)
+    if group in ("search", "status") or verb in GH_READS:
+        return Decision("allow", "reading GitHub")
+    noun = f"GitHub {GH_NOUNS.get(group, group)}" + (f" {target}" if target else "")
+    if verb in ("delete", "delete-asset"):
+        return Decision("ask", f"permanently delete the {noun}", "github-delete", detail)
+    if verb == "archive":
+        return Decision("ask", f"archive the {noun}", "github-delete", detail)
+    if group == "repo" and any(a.startswith("--visibility") for a in args):
+        return Decision("ask", f"change who can see the {noun}", "github-access", detail)
+    return Decision("ask", f"{verb or 'change'} the {noun}", "github", detail)
+
+
+def _api_endpoint(args: list[str]) -> str:
+    """gh api's endpoint: its first argument that isn't an option or an option's value."""
+    for arg, before in zip(args[1:], args, strict=False):
+        if not arg.startswith("-") and before not in GH_API_VALUES:
+            return arg
+    return ""
+
+
+def _api_method(args: list[str]) -> str:
+    """gh api's HTTP method: -X or --method, else POST when it sends fields, else GET.
+    Anything unclear isn't a GET, so it's asked."""
+    for arg, after in zip(args, [*args[1:], ""], strict=True):
+        if arg in ("-X", "--method"):
+            return after.upper()
+        if arg.startswith(("-X", "--method=")):
+            return arg.removeprefix("--method=").removeprefix("-X").upper()
+        if "method-override" in arg.lower():
+            return "OVERRIDE"
+    fields = ("-f", "-F", "--field", "--raw-field", "--input")
+    return "POST" if any(a.startswith(fields) for a in args) else "GET"
 
 
 class Guard:
@@ -152,7 +268,9 @@ class Guard:
         skills: Path,
         tz: ZoneInfo,
         library: Path | None = None,
+        trusted: frozenset[str] = frozenset(),
     ):
+        self._trusted = trusted & set(TRUSTABLE)  # never more than may be trusted
         self._questions, self._audit = questions, audit
         self._skills, self._tz, self._library = skills, tz, library
         self._declined: set[tuple[int, str]] = set()  # (task, action) you said no to
@@ -197,6 +315,8 @@ class Guard:
     async def _ask(
         self, task_id: int, standing: tuple[str, str], decision: Decision
     ) -> tuple[bool, str]:
+        if decision.kind in self._trusted:
+            return True, "trusted (ALFRED_TRUST)"
         today = datetime.now(self._tz).date()
         if self._always.get(standing) == today:
             return True, "approved (standing)"
