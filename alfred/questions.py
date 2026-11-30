@@ -10,6 +10,7 @@ from collections.abc import Callable
 
 from loguru import logger
 
+from alfred import display
 from alfred.db import Database, Question
 
 QUESTION_TIMEOUT = 5 * 60  # seconds; a voice assistant shouldn't leave things hanging
@@ -42,26 +43,31 @@ class Questions:
         db.expire_waiting_questions()  # from before a restart: nobody is waiting for those
 
     async def ask(
-        self, task_id: int, kind: str, text: str, timeout: float | None = None
+        self, task_id: int, kind: str, text: str, timeout: float | None = None, detail: str = ""
     ) -> str | None:
         """kind: "approve" (yes or no) or "clarify" (any answer). None if nobody answered
-        within `timeout` seconds (QUESTION_TIMEOUT unless given)."""
+        within `timeout` seconds (QUESTION_TIMEOUT unless given). detail: shown on screen
+        with it (the exact command), not said."""
         timeout = timeout or self._timeout
         question = self._db.add_question(task_id, kind, text)
         answer = asyncio.get_running_loop().create_future()
         self._waiting[question.id] = answer
         logger.info(f"Task {task_id} asks: {text}")
+        display.asking(question.id, task_id, text, detail)
         self.new_question.set()
         for listener in list(self.on_asked):
             listener(question)
         try:
-            return await asyncio.wait_for(answer, timeout)
+            said = await asyncio.wait_for(answer, timeout)
         except TimeoutError:
             logger.info(f"Task {task_id}: no answer within {timeout:.0f} s")
             self._db.close_question(question.id, "expired")
-            return None
+            said = None
         finally:
             self._waiting.pop(question.id, None)
+            display.closed(question.id)
+        display.answered(text, said)
+        return said
 
     def answer(self, task_id: int, text: str) -> Question | None:
         """Answer the job's oldest waiting question. None if it has none."""

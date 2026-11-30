@@ -12,6 +12,7 @@ import asyncio
 import gc
 import os
 import signal
+import subprocess
 import sys
 from importlib.metadata import version
 
@@ -30,7 +31,20 @@ from alfred.wakeword import WakeWordDetector
 RING_SECONDS = 60
 
 
-async def run(config: Config) -> None:
+def alfred_build() -> str:
+    """Alfred's branch and commit, read once at start ("main@c964c95")."""
+    git = ["git", "-C", str(PROJECT_ROOT)]
+    try:
+        branch = subprocess.run([*git, "branch", "--show-current"], capture_output=True,
+                                text=True, timeout=5).stdout.strip()  # fmt: skip
+        commit = subprocess.run([*git, "rev-parse", "--short", "HEAD"], capture_output=True,
+                                text=True, timeout=5).stdout.strip()  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return "version " + version("alfred")
+    return f"{branch or 'detached'}@{commit}" if commit else "version " + version("alfred")
+
+
+async def run(config: Config, log_file: str = "") -> None:
     detector = WakeWordDetector(config.wakeword_dir, config.wake_threshold)
     sounds = PROJECT_ROOT / "sounds"
     wake, done, offline, timer, alarm = (
@@ -41,7 +55,17 @@ async def run(config: Config) -> None:
     engine.start()
     services = Services.start(config)
     show_library(services.library)
-    display.card(version("alfred"), services.web.ip_address if services.web else None)
+    display.card(
+        version("alfred"),
+        services.web.ip_address if services.web else None,
+        [
+            f"voice {config.live_model} · delegate {config.delegate_model} · "
+            f"agent {config.agent_model}",
+            "done without asking: " + (", ".join(sorted(config.trust)) or "nothing (he asks)"),
+        ],
+    )
+    rerank = "on" if config.rerank_model and config.voyage_api_key else "off"
+    display.build(f"{alfred_build()} · re-rank {rerank}", log_file)
     services.agent.on_finished.append(lambda _task: engine.play(done))
     handle_shutdown_signals(services.agent)
     background: set[asyncio.Task] = set()
@@ -52,6 +76,7 @@ async def run(config: Config) -> None:
         task.add_done_callback(background.discard)
 
     in_background(services.health.check())  # what's broken shows, and is said, without delay
+    in_background(display.watch_loop())
     try:
         while True:
             logger.info('Waiting for "Hey Alfred"...')
@@ -198,11 +223,15 @@ def main() -> None:
     if _lock is None:
         sys.exit("Alfred is already running (stop the other one first).")
     display.on = "--plain" not in sys.argv and display.console.is_terminal
-    setup_logging(config)
+    # Claude through your plan isn't billed per use: the cost says so
+    display.claude_plan = bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")) and not os.environ.get(
+        "ANTHROPIC_API_KEY"
+    )
+    log_file = setup_logging(config)
     sys.unraisablehook = quiet_closed_loop_noise
     display.start()
     try:
-        asyncio.run(run(config))
+        asyncio.run(run(config, log_file))
     except (KeyboardInterrupt, asyncio.CancelledError):
         logger.info("Bye.")
     except Exception:

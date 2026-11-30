@@ -21,6 +21,7 @@ import sys
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
 from loguru import logger
 
+from alfred import display
 from alfred.config import Config, ConfigError, load_config, load_prompt
 from alfred.db import Database, Fact
 from alfred.health import Health, claude_problem
@@ -156,6 +157,7 @@ class Memory:
         ):
             if isinstance(message, ResultMessage):
                 answer = message.result or ""
+                display.claude_used(message)
         return json.loads(answer[answer.find("{") : answer.rfind("}") + 1] or "{}")
 
 

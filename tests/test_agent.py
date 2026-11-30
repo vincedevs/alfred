@@ -139,6 +139,7 @@ def test_the_options_the_agent_runs_with(tmp_path, monkeypatch):
     options = agent._options(1, "portfolio", "abc")
     assert options.cwd == folder and options.resume == "abc"
     assert options.setting_sources == []  # never a repository's own hooks
+    assert options.hooks["PreToolUse"][0].on_failure == "block"  # a failed check is a no
     assert options.skills == "all" and options.plugins[0]["path"] == str(agent.skills.root)
     assert {"Bash", "Skill", "TaskStop", "Agent"} <= set(options.tools)
     helpers = options.agents  # deep research: parallel researchers and a fact-checker

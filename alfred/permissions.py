@@ -191,7 +191,8 @@ def _decide_git(tool_input: dict) -> Decision:
         repos = repo_names(tool_input)
         which = "repositories" if len(repos) > 1 else "repository"
         said = f"permanently delete the GitHub {which} {' and '.join(repos) or '(none named)'}"
-    return Decision("ask", said, kind, json.dumps(tool_input, ensure_ascii=False))
+    shown = [f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in tool_input.items()]
+    return Decision("ask", said, kind, "git tool: " + " ".join(shown))
 
 
 def _decide_github(tool_input: dict, project: Path) -> Decision:
@@ -316,15 +317,16 @@ class Guard:
         self, task_id: int, standing: tuple[str, str], decision: Decision
     ) -> tuple[bool, str]:
         if decision.kind in self._trusted:
+            display.step("✓", f"{decision.reason} (trusted, not asked)")
             return True, "trusted (ALFRED_TRUST)"
         today = datetime.now(self._tz).date()
         if self._always.get(standing) == today:
             return True, "approved (standing)"
         if (task_id, decision.reason) in self._declined:
             return False, "declined before"
-        if decision.detail:
-            display.step("❓", decision.detail[:300])
-        answer = await self._questions.ask(task_id, "approve", f"May I {decision.reason}?")
+        answer = await self._questions.ask(
+            task_id, "approve", f"May I {decision.reason}?", detail=decision.detail
+        )
         if is_always(answer):
             self._always[standing] = today
             return True, "approved for today"

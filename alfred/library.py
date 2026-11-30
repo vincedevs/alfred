@@ -46,6 +46,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from alfred import display
 from alfred.memory import words_in
 
 PDF = {".pdf"}
@@ -102,6 +103,7 @@ FOUND_AT_MOST = 200  # hits find_text lists (it still counts them all)
 FIND_SECONDS = 10.0  # find_text stops after this; narrow it to one file
 PATTERN_AT_MOST = 200  # characters in a find_text pattern
 LISTED_IN_PROMPTS = 40  # more files than this: a summary instead of every name
+EMBEDDING_PRICES = {"text-embedding-3-large": 0.13, "text-embedding-3-small": 0.02}  # $ / 1M
 NAMES_IN_PROMPTS = 100  # names from the files GPT-Live is told, the commonest first
 RETRY_SECONDS = 20  # a failed Claude call is tried once more after this
 RECHECK_SECONDS = 600  # paused files (daily scan limit) are looked at again this often
@@ -1439,6 +1441,7 @@ def openai_embedder(api_key: str, model: str) -> Embedder:
         reply = await client.embeddings.create(
             model=model, input=[t[:20_000] for t in texts], dimensions=DIMENSIONS
         )
+        display.spend(openai=reply.usage.total_tokens * EMBEDDING_PRICES.get(model, 0) / 1e6)
         return [item.embedding for item in reply.data]
 
     return embed
@@ -2233,6 +2236,7 @@ def claude_describer(model: str) -> Describer:
         async for message in query(prompt=listing, options=options):
             if isinstance(message, ResultMessage):
                 answer = message.result or ""
+                display.claude_used(message)
         lines = json.loads(answer[answer.find("{") : answer.rfind("}") + 1] or "{}")
         return [lines.get(str(n)) or "" for n in range(1, len(files) + 1)]
 
@@ -2281,6 +2285,7 @@ def claude_vision(model: str) -> Vision:
                 if result.is_error:
                     raise RuntimeError(result.result or "Claude returned an error")
                 answer = result.result or ""
+                display.claude_used(result)
         texts = {}
         for block in re.split(r"^=== ", answer, flags=re.MULTILINE)[1:]:
             number, _, text = block.partition("\n")

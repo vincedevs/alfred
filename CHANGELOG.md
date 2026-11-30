@@ -86,6 +86,19 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   in the project. A failure says GitHub's own reason.
 - **The self-check reads the GitHub token's permissions** and says what it can't do
   ("the token can't delete repositories: tick delete_repo").
+- **A live dock in the terminal:** running tasks with how long they've taken and what
+  each is doing now; a question waiting for your answer, boxed with the exact action,
+  then ✓ approved or ✗ declined; Hearing you, Thinking (a spinner), Speaking; every
+  agent step (git, gh, writing files, finding text) labelled with its task; a time on
+  each bubble; and a start card with the models and what's done without asking.
+- **Developer lines under the status bar:** the last answer (time to the first word and
+  to the end, and who answered: GPT-Live alone, the delegate or Claude), how long the
+  session took to open, tokens, delegations; CPU and memory (Claude's processes
+  included), the event loop's worst delay, branch and commit, re-ranking, warnings and
+  errors, and the log file. Each finished task says its turns, tokens and cost.
+- **An honest cost:** OpenAI (the voice by the open minute, ticking live, and embeddings)
+  and Claude (tasks and the library's reading, marked "on your plan" when your plan
+  covers it), instead of one figure that left most of OpenAI out.
 - **Websites go live in one request:** the `publishing-a-website` skill creates the
   repository, pushes, turns on GitHub Pages, waits until the site is live and says the
   address.
@@ -97,6 +110,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - **Names in your files** reach GPT-Live, so it hears them right.
 
 ### Changed
+- Dependencies updated: Pipecat 1.17 (its own resampler instead of soxr and resampy),
+  the Claude Agent SDK 0.2.189, OpenAI 3.60, httpx 0.29, loguru 0.8, LiveKit 1.3,
+  onnxruntime 1.32 and others. A permission check that fails or times out now blocks
+  the action outright (the SDK's new `on_failure="block"`), rather than falling back.
 - The agent decides with sensible defaults and says what it picked, asking only when a
   wrong guess would waste the work; it never asks what it can find out (your GitHub
   account). Work it built ends with what and where, not a citation check.
@@ -113,6 +130,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   `cp skills/answering-from-documents/SKILL.md ~/.alfred/skills/skills/answering-from-documents/`
 
 ### Fixed
+- No more `CanUseToolShadowedWarning` in the terminal on every task (Skill is still
+  checked by permissions.py, as every tool is).
 - A name or code is looked for across all files first, and the delegate no longer hands
   the agent its guess at the file.
 - "Research" and "deep research" always use the deep-research skill.

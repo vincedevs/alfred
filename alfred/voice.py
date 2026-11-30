@@ -10,6 +10,7 @@ calls Alfred's tools here (tools.py), above all do_task, which hands work to the
 import asyncio
 import re
 import time
+from collections import deque
 
 from loguru import logger
 from pipecat.adapters.llm.schemas.tools_schema import AdapterType, ToolsSchema
@@ -21,10 +22,13 @@ from pipecat.frames.frames import (
     FunctionCallInProgressFrame,
     FunctionCallResultFrame,
     LLMRunFrame,
+    MetricsFrame,
     TranscriptionFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
 )
+from pipecat.metrics.metrics import LLMUsageMetricsData
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.observers.loggers.debug_log_observer import DebugLogObserver
 from pipecat.observers.loggers.metrics_log_observer import MetricsLogObserver
 from pipecat.pipeline.pipeline import Pipeline
@@ -154,7 +158,8 @@ class Conversation:
             self.announcer.stop()
             self.timer.stop()
             minutes = (time.monotonic() - started) / 60
-            display.status(mode='Say "Hey Alfred"', cost=minutes * VOICE_PER_MINUTE)
+            display.voice_closed()
+            display.status(mode='Say "Hey Alfred"')
             logger.info(
                 f"Session closed after {minutes:.1f} min (~${minutes * VOICE_PER_MINUTE:.2f})"
             )
@@ -187,6 +192,8 @@ class Conversation:
         self.services.reminders.mark_said(self._said)
         waited = time.monotonic() - self._woken_at  # mostly OpenAI's connection
         logger.info(f"Listening (GPT-Live session open, {waited:.1f} s after waking)")
+        display.voice_open(VOICE_PER_MINUTE)
+        display.session_opened(waited)
         self.transport.mic_input.start_forwarding()
         if self._woken and not self._has_news:
             self.llm.create_task(self._greet_unless_asked(), "greet")
@@ -268,8 +275,30 @@ def create_worker(pipeline: Pipeline, config: Config) -> PipelineWorker:
         idle_timeout_frames=(BotSpeakingFrame, FunctionCallInProgressFrame),  # Alfred, not noise
         cancel_on_idle_timeout=False,  # idle.py warns, then closes
         processor_unusable_policy=ProcessorUnusablePolicy.END,  # a dropped connection ends it
-        observers=[DebugLogObserver(frame_types=LOGGED_FRAMES), MetricsLogObserver()],
+        observers=[
+            DebugLogObserver(frame_types=LOGGED_FRAMES),
+            MetricsLogObserver(),
+            TokenCounter(),
+        ],
     )
+
+
+class TokenCounter(BaseObserver):
+    """GPT-Live's tokens, for the terminal: each metrics frame once (observers see every
+    hop it makes)."""
+
+    def __init__(self):
+        super().__init__()
+        self._seen: deque[int] = deque(maxlen=64)
+
+    async def on_push_frame(self, data: FramePushed) -> None:
+        frame = data.frame
+        if not isinstance(frame, MetricsFrame) or frame.id in self._seen:
+            return
+        self._seen.append(frame.id)
+        for metric in frame.data:
+            if isinstance(metric, LLMUsageMetricsData):
+                display.tokens(live=metric.value.total_tokens or 0)
 
 
 def end_if_out_of_credits(worker) -> asyncio.Event:
@@ -301,6 +330,7 @@ def log_conversation(llm, user_turns, alfred_turns, on_line, on_delegation=None)
     @llm.event_handler("on_delegation_created")
     async def on_delegation_created(_llm, delegation):
         logger.info(f"Delegating ({delegation.id})")
+        display.delegated()
         if on_delegation:
             on_delegation()
 
@@ -309,6 +339,14 @@ def log_conversation(llm, user_turns, alfred_turns, on_line, on_delegation=None)
         logger.info(f"Using: {', '.join(call.function_name for call in calls)}")
         if on_delegation:
             on_delegation()
+
+    @user_turns.event_handler("on_user_turn_started")
+    async def on_user_started(_aggregator, _strategy):
+        display.status(mode="Hearing you")
+
+    @alfred_turns.event_handler("on_assistant_turn_started")
+    async def on_alfred_started(_aggregator):
+        display.speaking()
 
     @user_turns.event_handler("on_user_turn_message_added")
     async def on_user_turn(_aggregator, message):

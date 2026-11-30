@@ -20,12 +20,14 @@ import os
 import shutil
 import sys
 import time
+import warnings
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from claude_agent_sdk import (
     AgentDefinition,
     AssistantMessage,
+    CanUseToolShadowedWarning,
     ClaudeAgentOptions,
     HookMatcher,
     PermissionResultDeny,
@@ -51,6 +53,11 @@ from alfred.projects import Projects
 from alfred.questions import QUESTION_TIMEOUT, Questions
 from alfred.repo import ACTIONS, Git
 from alfred.skills import Skills
+
+# skills="all" lets the Skill tool past can_use_tool, and the SDK warns on every task.
+# Nothing is let past permissions.py: it checks every call, Skill too, in the PreToolUse
+# hook, which is what the warning recommends; can_use_tool is only a backstop.
+warnings.filterwarnings("ignore", category=CanUseToolShadowedWarning)
 
 TOOLS = [
     "Read",
@@ -171,7 +178,7 @@ class Agent:
         self._tasks[task_id] = asyncio.create_task(
             self._run(task_id, project, request, resuming), name=f"task-{task_id}"
         )
-        display.status(tasks=len(self._tasks))
+        display.task_started(task_id, project, request)
 
     async def _run(self, task_id: int, project: str, request: str, resuming: bool) -> None:
         lock = self._project_locks.setdefault(project, asyncio.Lock())
@@ -194,11 +201,11 @@ class Agent:
                 self._health.failed("Claude", problem)
         finally:
             self._tasks.pop(task_id, None)
-            display.status(tasks=len(self._tasks))
             self._questions.cancel_for_task(task_id)
         self.skills.commit(f"Skills after task {task_id}: {request[:60]}")
         self._db.finish_task(task_id, status, result)
         logger.info(f"Task {task_id} {status}: {result[:200]}")
+        display.task_finished(task_id, status)
         if task_id not in self._waiting:
             for listener in list(self.on_finished):
                 listener(self._db.get_task(task_id))
@@ -226,12 +233,13 @@ class Agent:
                     if isinstance(block, ToolUseBlock):
                         logger.debug(f"Task {task_id} uses {block.name}: {str(block.input)[:200]}")
                         answer["built"] |= block.name in CHANGES
-                        display.tool(block.name, block.input)
+                        display.tool(block.name, block.input, task_id)
             elif isinstance(message, ResultMessage):
                 outcome = message
         if outcome is None:
             raise RuntimeError("Claude stopped without a result")
-        display.status(cost=outcome.total_cost_usd or 0)
+        used = display.claude_used(outcome)
+        display.task_ran(task_id, outcome.num_turns, used, outcome.total_cost_usd or 0)
         logger.info(
             f"Task {task_id}: {outcome.num_turns} turns, {outcome.duration_ms / 1000:.0f} s, "
             f"about ${outcome.total_cost_usd or 0:.3f}"
@@ -246,7 +254,9 @@ class Agent:
         config, folder = self._config, self.projects.path(project)
         answer = answer if answer is not None else {"read_files": False, "checked": False}
         guard = HookMatcher(
-            hooks=[self._guard.hook_for(task_id, folder)], timeout=QUESTION_TIMEOUT + 60
+            hooks=[self._guard.hook_for(task_id, folder)],
+            timeout=QUESTION_TIMEOUT + 60,
+            on_failure="block",  # a permission check that fails or times out is a no
         )
         prompt = (
             load_prompt("agent")

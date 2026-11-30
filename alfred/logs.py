@@ -17,7 +17,8 @@ LOG_DIR = PROJECT_ROOT / "logs"
 KEEP_DAYS = 14
 
 
-def setup_logging(config: Config) -> None:
+def setup_logging(config: Config) -> str:
+    """Returns the log file, relative to the project."""
     LOG_DIR.mkdir(exist_ok=True)
     removed = delete_old_logs()
     log_file = LOG_DIR / f"alfred-{config.now():%Y%m%d-%H%M%S}.log"
@@ -27,6 +28,7 @@ def setup_logging(config: Config) -> None:
         logger.add(
             lambda m: display.step("⚠", m.record["message"]), level="WARNING", filter=worth_showing
         )
+        logger.add(display.logged, level="WARNING", filter=worth_showing)  # the counts
     else:
         logger.add(sys.stderr, level=config.log_level, diagnose=False, filter=worth_showing)
     logger.add(log_file, level="DEBUG", backtrace=True, diagnose=False)
@@ -41,6 +43,7 @@ def setup_logging(config: Config) -> None:
     )
     settings = {k: v for k, v in vars(config).items() if k not in SECRET_SETTINGS}
     logger.debug(f"Settings: {settings}")
+    return str(log_file.relative_to(PROJECT_ROOT))
 
     # Claude signs in with one of these (never logged): see .env.example.
     if os.environ.get("ANTHROPIC_API_KEY"):
