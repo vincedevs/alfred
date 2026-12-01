@@ -319,7 +319,7 @@ def card(version: str, address: str | None, about: list[str] = ()) -> None:
         return
     text = f"[bold]▶◀  Alfred {version}[/]"
     if address:
-        text += f"\nDrop files at [link={address}library]{address}library[/link]"
+        text += f"\nDrop files at [link={address}]{address}[/link]"
     text += "".join(f"\n[dim]{line}[/]" for line in about)
     _print(Panel(text, border_style="yellow", expand=False))
 

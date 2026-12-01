@@ -11,6 +11,13 @@ The user's way, so don't ask about any of it:
   GitHub Pages on a private repository needs a paid plan.
 - Published with GitHub Pages, from the branch you're on.
 
+## What goes on the page
+
+A published site is public: anyone can read it. From the user's files, put on it only
+what they asked for. No figures (revenue, prices, readings), contact details, people's
+names, addresses or internal codes unless they asked for them by name; when unsure, leave
+it out and say so. Your answer lists what the page shows, so they can check it.
+
 ## Steps
 
 1. The site is a static one: index.html at the project's top (or in docs/), with its CSS,
@@ -22,5 +29,6 @@ The user's way, so don't ask about any of it:
 5. publish_pages, path / (or /docs). It waits until the site is live and gives the
    address.
 
-Say the address. If publish_pages says it's still building, say it will be live there in
-a few minutes. Changes later: commit and push; GitHub Pages rebuilds by itself.
+Say the full address (https://…), every time, so the user can open it at once. If
+publish_pages says it's still building, say it will be live there in a few minutes.
+Changes later: commit and push; GitHub Pages rebuilds by itself.

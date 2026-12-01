@@ -166,3 +166,58 @@ def test_the_health_check_says_what_the_token_cant_do(project, tmp_path):
         assert await Git(None, tmp_path / "ignore").check() is None
 
     asyncio.run(main())
+
+
+def test_secrets_are_never_committed(project, tmp_path):
+    from alfred.repo import IGNORED
+
+    ignore = tmp_path / "ignore"
+    ignore.write_text("\n".join(IGNORED) + "\n")
+    git = Git(None, ignore)
+
+    async def main():
+        await git.run(project, {"action": "start"})
+        (project / ".env").write_text("OPENAI_API_KEY=sk-live")  # ignored: never staged
+        (project / ".env.example").write_text("OPENAI_API_KEY=\n")  # meant to be shared
+        (project / "index.html").write_text("<h1>Site</h1>")
+        assert (await git.run(project, {"action": "commit", "message": "Site"})).startswith(
+            "Committed"
+        )
+        tracked = git_out(project, "ls-files").split()
+        assert tracked == [".env.example", "index.html"]
+        token = "ghp_" + "a1B2" * 9  # a pasted token, in an ordinary file
+        (project / "config.js").write_text(f"const token = '{token}';\n")
+        said = await git.run(project, {"action": "commit", "message": "Config"})
+        assert said.startswith("Failed: not committed: config.js looks like a secret")
+        assert git_out(project, "diff", "--cached", "--name-only") == ""  # unstaged again
+        assert (project / "config.js").exists()  # and untouched
+
+    asyncio.run(main())
+
+
+def test_removing_git_history_that_exists_nowhere_else_needs_a_clear_yes(project, tmp_path):
+    git = Git(None, tmp_path / "ignore")
+
+    async def main():
+        await git.run(project, {"action": "start"})
+        (project / "a.txt").write_text("a")
+        await git.run(project, {"action": "commit", "message": "A"})
+        said = await git.run(project, {"action": "remove_git"})
+        assert "1 commit of history isn't anywhere else" in said  # no GitHub copy
+        assert (project / ".git").exists()
+        said = await git.run(project, {"action": "remove_git", "lose_work": True})
+        assert said.startswith("Removed") and (project / "a.txt").exists()
+
+    asyncio.run(main())
+
+
+def test_a_projects_git_history_can_be_removed_here(project, tmp_path):
+    git = Git(None, tmp_path / "ignore")
+
+    async def main():
+        await git.run(project, {"action": "start"})
+        said = await git.run(project, {"action": "remove_git"})  # nothing committed: nothing lost
+        assert said.startswith("Removed") and not (project / ".git").exists()
+        assert await git.run(project, {"action": "remove_git"}) == "There's no .git folder here."
+
+    asyncio.run(main())

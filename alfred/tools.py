@@ -99,7 +99,7 @@ def delegate_tools(
         passed = questions.answer(task_id, answer) is not None
         note = (
             "Passed on; the task carries on. Acknowledge in a word or two."
-            if passed
+            if passed or questions.just_answered(task_id)  # heard straight from their words
             else "No question was waiting, so nothing was passed on or done: don't say it was."
         )
         await params.result_callback({"task_id": task_id, "note": note})
@@ -141,12 +141,19 @@ def delegate_tools(
         """
         await params.result_callback(memory.recall(about))
 
-    async def forget(params: FunctionCallParams, about: str):
-        """Forget facts and history about something, when the user asks.
+    async def forget(params: FunctionCallParams, about: str, confirm: bool = False):
+        """Forget facts and history about something, when the user asks. First call: what
+        would go; read it out and ask. Call again with confirm only if they say yes.
 
         Args:
             about: What to forget, in a few words.
+            confirm: True only after the user heard what would go and said yes.
         """
+        if not confirm:
+            facts = [fact.text for fact in memory.matching(about)]
+            note = "Read these out and ask before forgetting them." if facts else "Nothing matches."
+            await params.result_callback({"would_forget": facts, "note": note})
+            return
         await params.result_callback({"forgotten": memory.forget(about)})
 
     async def remind(

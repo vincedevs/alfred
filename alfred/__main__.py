@@ -57,7 +57,7 @@ async def run(config: Config, log_file: str = "") -> None:
     show_library(services.library)
     display.card(
         version("alfred"),
-        services.web.ip_address if services.web else None,
+        services.web.link("library") if services.web else None,
         [
             f"voice {config.live_model} · delegate {config.delegate_model} · "
             f"agent {config.agent_model}",

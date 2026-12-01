@@ -76,12 +76,19 @@ class Memory:
         lines = "\n".join(f"- {lesson.text}" for lesson in lessons)
         return f"\n\n## Lessons from earlier work (follow them)\n{lines}"
 
+    def matching(self, about: str) -> list[Fact]:
+        """The facts forget(about) would remove: half or more of its words in them."""
+        wanted = set(words_in(about))
+        if not wanted:
+            return []
+        return [f for f in self.facts() if len(wanted & set(words_in(f.text))) / len(wanted) >= 0.5]
+
     def forget(self, about: str) -> list[str]:
         """Remove the facts and history about something. Returns the facts removed."""
         wanted = set(words_in(about))
         if not wanted:
             return []
-        gone = [f for f in self.facts() if len(wanted & set(words_in(f.text))) / len(wanted) >= 0.5]
+        gone = self.matching(about)
         self._db.delete_facts([fact.id for fact in gone])
         entries = self._db.delete_history(sorted(wanted))
         logger.info(f"Forgot {len(gone)} fact(s) and {entries} history entries about {about!r}")

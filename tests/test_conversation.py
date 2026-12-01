@@ -188,6 +188,43 @@ def test_a_yes_or_no_question_takes_only_yes_always_or_no(tmp_path):
     asyncio.run(main())
 
 
+def test_a_plain_spoken_yes_answers_the_question_at_once(tmp_path):
+    from alfred.questions import spoken_decision
+
+    heard = [
+        ("Yes", "yes"),
+        ("Yes, delete them!", "yes"),
+        ("Nope.", "no"),
+        ("Yes, and don't ask again", "always"),
+        ("Yes but not that one", None),
+        ("Which repository?", None),
+        ("Okay", None),
+        ("Yes, delete the old site and the new one too please", None),  # too long to be sure
+    ]
+    for said, decision in heard:
+        assert spoken_decision(said) == decision, said
+
+    async def main():
+        _, questions, _, tools = services(tmp_path, None)
+        params = Params()
+        asking = asyncio.create_task(questions.ask(9, "approve", "May I delete it?"))
+        await asyncio.sleep(0.01)
+        said = "Alfred: Do you mean the site, or the repository too?"
+        assert questions.answer_from_speech("Yes", said) is None  # his own question, not it
+        asked = "May I permanently delete the GitHub repository velantra-site?"
+        assert questions.answer_from_speech("Yes, delete them", asked) is not None
+        assert await asking == "yes"
+        await tools["answer_task"](params, task_id=9, answer="yes")  # the delegate, late
+        assert params.result["note"].startswith("Passed on")  # not "nothing was done"
+        two = [asyncio.create_task(questions.ask(t, "approve", "May I?")) for t in (1, 2)]
+        await asyncio.sleep(0.01)
+        assert questions.answer_from_speech("Yes", asked) is None  # which one? the delegate
+        for task in two:
+            task.cancel()
+
+    asyncio.run(main())
+
+
 def test_a_waiting_question_isnt_answered_by_stopping_the_task(tmp_path):
     async def run(task_id, project, request, resuming):
         await asyncio.sleep(60)
@@ -205,6 +242,23 @@ def test_a_waiting_question_isnt_answered_by_stopping_the_task(tmp_path):
         asking.cancel()
         await tools["answer_task"](params, task_id=task_id, answer="yes")
         assert "don't say it was" in params.result["note"]  # nothing was waiting any more
+
+    asyncio.run(main())
+
+
+def test_forgetting_says_what_would_go_and_waits_for_a_yes(tmp_path):
+    async def main():
+        _, _, _, tools = services(tmp_path, None)
+        params = Params()
+        await tools["remember"](params, fact="My name is Juan")
+        await tools["remember"](params, fact="The project name is Harbor")
+        await tools["forget"](params, about="my name")
+        assert len(params.result["would_forget"]) == 2  # both say "name": read out, asked
+        await tools["recall"](params, about="name")
+        assert len(params.result["facts"]) == 2  # nothing gone yet
+        await tools["forget"](params, about="my name", confirm=True)
+        await tools["recall"](params, about="name")
+        assert params.result["facts"] == []
 
     asyncio.run(main())
 

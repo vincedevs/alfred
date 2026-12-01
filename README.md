@@ -24,8 +24,9 @@ saves it (after asking) and uses it next time.
   "Every weekday at 8:45, remind me about stand-up."
 - "Make a snake game I can play on my phone." He builds it, starts it and says where to
   open it. "What's running?" "Stop the game."
-- Drop files, a folder or a zip at `http://<pi>:8080/library`, then: "What's the notice period in my lease?"
-  "What were total sales in March?" He answers with the page, and puts the full answer,
+- Drop files, a folder or a zip at the library address on his start card
+  (`http://<pi>:8080/library?code=…`; the code keeps others on the Wi-Fi out), then:
+  "What's the notice period in my lease?" "What were total sales in March?" He answers with the page, and puts the full answer,
   with quotes, on the apps page. Every quote is checked against the file first.
 - "Research which solar batteries suit a house in Davao." "Double-check that against my
   quotes." Deep research: helpers look into each part at once, in your files and on the

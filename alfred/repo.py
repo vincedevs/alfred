@@ -14,6 +14,7 @@ code with fixed arguments:
     create_repo     a GitHub repository for the project          asks: github
     publish_pages   the site on GitHub Pages, until it's live     asks: pages
     delete_repo     one of your GitHub repositories, for good     asks, always
+    remove_git      the project's own git history (.git), here    asks: delete
 
 What the agent passes never becomes a git option or setting: branch names are checked,
 addresses must be GitHub's over https, and every run switches off what could start
@@ -28,6 +29,7 @@ before changes; files it names must be in the project.
 """
 
 import asyncio
+import fnmatch
 import json
 import os
 import re
@@ -40,7 +42,7 @@ from loguru import logger
 
 ACTIONS = (
     "start", "clone", "commit", "switch", "merge", "pull", "push", "create_repo", "publish_pages",
-    "delete_repo",
+    "delete_repo", "remove_git",
 )  # fmt: skip
 GITHUB_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
 SECONDS = 300  # the most one git or gh command gets (a big clone)
@@ -50,6 +52,18 @@ SAID_AT_MOST = 3000  # characters of git's output passed back
 PASSED_ON = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER")  # the rest of Alfred's stays
 
 
+IGNORED = [  # never committed in any project: Alfred's caches, and the usual secret files
+    ".cache/", ".alfred/", ".env", ".env.*", "!.env.example", "*.pem", "*.key", "*.p12",
+    "*.pfx", "*.keystore", "id_rsa*", "id_ed25519*", "id_ecdsa*", "credentials*.json",
+    "service-account*.json", ".npmrc", ".pypirc", ".netrc",
+]  # fmt: skip
+SECRET_FILES = [p for p in IGNORED if not p.startswith("!") and not p.endswith("/")]
+SHAREABLE = [p[1:] for p in IGNORED if p.startswith("!")]  # .env.example: meant to be seen
+SECRETS = re.compile(  # a token or key in a file's text
+    r"gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-[A-Za-z0-9_-]{20,}"
+    r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abpr]-[A-Za-z0-9-]{10,}"
+    r"|-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"
+)
 SCOPES = {  # what a classic token needs, in words
     "repo": "work on your repositories",
     "workflow": "change GitHub Actions workflows",
@@ -72,6 +86,12 @@ def repo_names(args: dict) -> list[str]:
     """delete_repo's repositories: names (a list) and name (one, or several with commas)."""
     named = [*(args.get("names") or []), *str(args.get("name") or "").split(",")]
     return [n.strip().removeprefix("https://github.com/") for n in named if str(n).strip()]
+
+
+def secret_file(name: str) -> bool:
+    """A file name that is a secret by convention (.env, a key), not one meant to be shared."""
+    is_secret = any(fnmatch.fnmatch(name, p) for p in SECRET_FILES)
+    return is_secret and not any(fnmatch.fnmatch(name, p) for p in SHAREABLE)
 
 
 class GitError(Exception):
@@ -162,6 +182,13 @@ class Git:
         await self._git(folder, "add", "-A")
         if not await self._git(folder, "status", "--porcelain"):
             return "Nothing to commit."
+        if secrets := await self._secrets(folder):
+            await self._git(folder, "reset", "-q")  # unstaged again; the files are untouched
+            looks = "looks like a secret" if len(secrets) == 1 else "look like secrets"
+            raise GitError(
+                f"not committed: {', '.join(secrets[:8])} {looks} (keys or tokens). Take them "
+                "out, or add them to .gitignore, and commit again"
+            )
         await self._git(folder, *await self._identity(folder), "commit", "-q", "-m", message)
         return "Committed " + await self._git(folder, "log", "-1", "--format=%h: %s")
 
@@ -288,6 +315,51 @@ class Git:
         cant = " or ".join(SCOPES[scope] for scope in missing)
         return f"the token can't {cant}: tick {', '.join(missing)} on GitHub's token page."
 
+    async def _remove_git(self, folder: Path, args: dict) -> str:
+        """The project's git history, here only (GitHub isn't touched): the sandbox can't.
+        Refused while it holds work that exists nowhere else, unless lose_work is set (the
+        user said so, having heard what would be lost)."""
+        git = folder / ".git"
+        if not git.exists():
+            return "There's no .git folder here."
+        if (lost := await self._only_here(folder)) and not args.get("lose_work"):
+            raise GitError(
+                f"not removed: {lost}, and would be lost for good (the files stay). Push first, "
+                "or tell the user and, only if they say to lose it, call again with lose_work: true"
+            )
+        await asyncio.to_thread(shutil.rmtree, git)
+        return "Removed this project's .git folder; GitHub wasn't touched."
+
+    async def _only_here(self, folder: Path) -> str:
+        """The history that exists only in this .git: commits on no remote, or every commit
+        when there's no remote or it's gone (a deleted repository). The files stay either way."""
+        remote = await self._remote(folder)
+        reachable = remote and not (await self._run(folder, "git", "ls-remote", "-q", "origin"))[0]
+        if reachable:
+            log = await self._git_or_empty(folder, "log", "--branches", "--not", "--remotes",
+                                           "--oneline")  # fmt: skip
+        else:
+            log = await self._git_or_empty(folder, "log", "--branches", "--oneline")
+        commits = len(log.splitlines())
+        if not commits:
+            return ""
+        where = "on GitHub" if reachable else "anywhere else (no GitHub copy)"
+        be = "isn't" if commits == 1 else "aren't"
+        return f"{commits} commit{'s' * (commits > 1)} of history {be} {where}"
+
+    async def _secrets(self, folder: Path) -> list[str]:
+        """The files about to be committed that are, or hold, a secret."""
+        names = (await self._git(folder, "diff", "--cached", "--name-only")).splitlines()
+        found = [n for n in names if secret_file(Path(n).name)]
+        code, added = await self._run(folder, "git", "diff", "--cached", "-U0", keep=None)
+        current = ""
+        for line in added.splitlines() if not code else []:
+            if line.startswith("+++ b/"):
+                current = line[6:]
+            elif line.startswith("+") and SECRETS.search(line) and current not in found:
+                found.append(current)
+        return found
+
     async def account(self, folder: Path) -> dict:
         """The token's GitHub account: login, name and id."""
         if not self._token:
@@ -350,7 +422,9 @@ class Git:
             raise GitError(said or f"gh {args[0]} failed")
         return said
 
-    async def _run(self, folder: Path, *command: str, stdin: str | None = None) -> tuple[int, str]:
+    async def _run(
+        self, folder: Path, *command: str, stdin: str | None = None, keep: int | None = SAID_AT_MOST
+    ) -> tuple[int, str]:
         """(exit code, output with the token blanked out). Never a shell."""
         try:
             process = await asyncio.create_subprocess_exec(
@@ -376,4 +450,4 @@ class Git:
         said = out.decode(errors="replace").strip()
         if self._token:
             said = said.replace(self._token, "***")
-        return process.returncode or 0, said[-SAID_AT_MOST:]
+        return process.returncode or 0, said[-keep:] if keep else said

@@ -8,19 +8,25 @@ http://<this computer>.local:<ALFRED_WEB_PORT>/ while he runs. Off unless the po
     /library             the library: upload files to ask about, see their status, delete
 
 Nothing else is shared: no hidden files (a project's .env stays private) and nothing a
-link points to outside those folders. Anyone on the same network can open the pages.
+link points to outside those folders. Only someone with the page's access code gets in
+(it's on the start card, as ?code=… on the address): a browser that came with it once
+keeps a cookie, so links work after that. Without it, others on the same Wi-Fi could
+read answer pages quoting your files, delete your files, or upload some at your cost.
+The code is kept in ~/.alfred/web-code; delete that file for a new one.
 """
 
+import hmac
 import html
 import json
 import re
+import secrets
 import socket
 import threading
 import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from loguru import logger
 
@@ -39,12 +45,46 @@ def site_folder(project: Path) -> Path | None:
     return None
 
 
+COOKIE = "alfred"
+
+
 class AppsPage(SimpleHTTPRequestHandler):
     projects: Projects
     apps: Apps
     library: Library | None = None
+    code: str | None = None  # the access code; None (tests only): open to all
+
+    def _let_in(self) -> bool:
+        """The cookie, or the code on the address (then the cookie is set, and the address
+        shown without the code); otherwise a page saying how to get in."""
+        if self.code is None:
+            return True
+        cookies = dict(
+            part.strip().split("=", 1)
+            for part in (self.headers.get("Cookie") or "").split(";")
+            if "=" in part
+        )
+        if hmac.compare_digest(cookies.get(COOKIE, ""), self.code):
+            return True
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        if self.command == "GET" and hmac.compare_digest(query.get("code", [""])[0], self.code):
+            rest = urlencode({k: v for k, v in query.items() if k != "code"}, doseq=True)
+            self.send_response(303)
+            self.send_header(
+                "Set-Cookie",
+                f"{COOKIE}={self.code}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000",
+            )
+            self.send_header("Location", url.path + (f"?{rest}" if rest else ""))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        self._send(403, LOCKED.encode(), "text/html; charset=utf-8")
+        return False
 
     def do_GET(self) -> None:
+        if not self._let_in():
+            return
         path = urlsplit(self.path).path
         if path == "/":
             return self._send_html(index_page(self.projects, self.apps, self.library))
@@ -56,9 +96,11 @@ class AppsPage(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         """The library's actions: a piece of an upload, delete, and yes to a large scan."""
+        size = int(self.headers.get("Content-Length") or 0)
+        if not self._let_in():
+            return self._discard(size)
         url = urlsplit(self.path)
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
-        size = int(self.headers.get("Content-Length") or 0)
         if size > CHUNK_AT_MOST:
             self._discard(size)
             return self._send_json(413, {"error": "Send uploads in pieces of 16 MB or less."})
@@ -133,6 +175,11 @@ class AppsPage(SimpleHTTPRequestHandler):
         logger.debug(f"Web: {self.address_string()} {format % args}")
 
 
+LOCKED = (
+    "<!doctype html><meta charset=utf-8><title>Alfred</title><p>This page needs Alfred's "
+    "access code. Open the address on his start card (it ends in ?code=…) on this device "
+    "once; after that, links work.</p>"
+)
 CHUNK_AT_MOST = 16 * 1024 * 1024  # bytes in one upload piece (the page sends 8 MB)
 STATIC = Path(__file__).parent / "static"  # the pages' stylesheet, script and logo
 HEAD = (  # every page: the stylesheet, and his bow tie as the tab's icon
@@ -262,9 +309,19 @@ def library_json(library: Library) -> dict:
 
 
 class WebShare:
-    def __init__(self, projects: Projects, apps: Apps, port: int, library: Library | None = None):
+    def __init__(
+        self,
+        projects: Projects,
+        apps: Apps,
+        port: int,
+        library: Library | None = None,
+        code: str | None = None,
+    ):
+        self.code = code
         handler = type(
-            "Handler", (AppsPage,), {"projects": projects, "apps": apps, "library": library}
+            "Handler",
+            (AppsPage,),
+            {"projects": projects, "apps": apps, "library": library, "code": code},
         )
         handler = partial(handler, directory=str(projects.root))
         self._server = ThreadingHTTPServer(("0.0.0.0", port), handler)
@@ -280,14 +337,24 @@ class WebShare:
     def port(self) -> int:
         return self._server.server_address[1]
 
+    def link(self, path: str = "") -> str:
+        """An address that lets a new device in: the page, with the access code."""
+        return f"{self.ip_address}{path}" + (f"?code={self.code}" if self.code else "")
+
     def address_text(self) -> str:
         """For Alfred's instructions, so "where can I see it?" gets a real answer (the
         agent can't tell: its sandbox has its own network)."""
+        code = (
+            f" A device's first visit needs ?code={self.code} on the end of the address "
+            "(any page): give addresses with it."
+            if self.code
+            else ""
+        )
         return (
             f"\n\n## The apps page\nWhat Alfred built is listed at {self.address} (or "
             f"{self.ip_address}) on the user's network: static sites at <address><project>/, "
             "pages at <address>pages/<project>/<file>, the user's files to ask about at "
-            "<address>library."
+            f"<address>library.{code}"
         )
 
     def stop(self) -> None:
@@ -296,18 +363,37 @@ class WebShare:
 
 
 def start_web(
-    projects: Projects, apps: Apps, port: int | None, library: Library | None = None
+    projects: Projects,
+    apps: Apps,
+    port: int | None,
+    library: Library | None = None,
+    code: str | None = None,
 ) -> WebShare | None:
     """Start the apps page if a port is set. Never stops Alfred from starting."""
     if port is None:
         return None
     try:
-        web = WebShare(projects, apps, port, library)
+        web = WebShare(projects, apps, port, library, code)
     except OSError as error:  # the port is already in use
         logger.warning(f"Couldn't start the apps page on port {port}: {error}")
         return None
     web.start()
     return web
+
+
+def access_code(data_dir: Path) -> str:
+    """The apps page's access code: made once, kept in data_dir/web-code."""
+    file = data_dir / "web-code"
+    try:
+        if code := file.read_text().strip():
+            return code
+    except OSError:
+        pass
+    code = secrets.token_urlsafe(6)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(code + "\n")
+    file.chmod(0o600)
+    return code
 
 
 def address(port: int) -> str:

@@ -81,6 +81,7 @@ class Conversation:
         self._user_spoke = asyncio.Event()
         self._woken_at = time.monotonic()
         self._looked_up_at = -1e9
+        self._alfred_said = ""  # what he said since you last spoke: the approval question?
         self.llm = create_gpt_live(s.config, *background(s))
         opening, self._told, self._said = opening_messages(s.db, s.questions, s.reminders, s.health)
         self._has_news = bool(opening)
@@ -210,6 +211,11 @@ class Conversation:
 
     def _line(self, who: str, text: str) -> None:
         self.transcript.append(f"{who}: {text}")
+        if who == "You":  # a plain yes or no to the "May I…?" he just asked, at once
+            self.services.questions.answer_from_speech(text, self._alfred_said)
+            self._alfred_said = ""
+        if who == "Alfred" and text:  # all he said since you last spoke (a turn may split)
+            self._alfred_said = f"{self._alfred_said} {text}".strip()
         if who == "Alfred":
             self.timer.activity()
             if is_goodbye(text):

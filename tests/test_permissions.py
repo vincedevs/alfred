@@ -109,9 +109,9 @@ def test_the_git_tool_asks_before_anything_public(places):
     assert decide(GIT_TOOL, {"action": "publish_pages"}, *places).kind == "pages"
     gone = decide(GIT_TOOL, {"action": "delete_repo", "name": "vincedevs/bakery-site"}, *places)
     assert gone.kind == "github-delete"  # never trusted
-    assert gone.reason == "permanently delete the GitHub repository vincedevs/bakery-site"
+    assert gone.reason.startswith("permanently delete the GitHub repository vincedevs/bakery-site")
     both = decide(GIT_TOOL, {"action": "delete_repo", "names": ["a", "vincedevs/b"]}, *places)
-    assert both.reason == "permanently delete the GitHub repositories a and vincedevs/b"
+    assert both.reason.startswith("permanently delete the GitHub repositories a and vincedevs/b")
 
 
 def test_trusted_kinds_arent_asked(places, tmp_path):
@@ -160,6 +160,12 @@ def test_reading_github_is_free(places, line):
         ("repo edit vincedevs/x --visibility public", "github-access",
          "change who can see the GitHub repository vincedevs/x"),
         ("api -X DELETE repos/vincedevs/x", "github-delete", "delete on GitHub: repos/vincedevs/x"),
+        ("repo sync vincedevs/x --force", "github-delete",
+         "overwrite a branch on GitHub (gh repo sync --force)"),
+        ("repo deploy-key add key.pub", "github-access",
+         "give a key access to a GitHub repository"),
+        ("repo rename alfred-v2", "github-delete",
+         "rename the GitHub repository (its links and site stop working)"),
         ("api repos/vincedevs/x -f private=false", "github-api",
          "change something on GitHub through its API (POST repos/vincedevs/x)"),
         ("api --method=PATCH repos/vincedevs/x", "github-api",
@@ -296,3 +302,42 @@ def test_a_link_in_the_project_cant_hand_gh_a_file_outside(places, tmp_path):
     secret.write_text("key")
     (places[0] / "notes.md").symlink_to(secret)
     assert github(places, "gist create notes.md").action == "deny"
+
+
+def test_the_backstop_lets_through_only_what_the_hook_allowed(places, tmp_path):
+    from types import SimpleNamespace
+
+    async def main():
+        questions = Questions(Database(tmp_path / "alfred.db"))
+        guard = Guard(questions, AuditLog(tmp_path / "a.jsonl"), places[1], ZoneInfo("UTC"))
+        hook = guard.hook_for(1, places[0])
+        await hook({"tool_name": "Read", "tool_input": {"file_path": "README.md"}}, "t1", None)
+        allowed = await guard.backstop("Read", {}, SimpleNamespace(tool_use_id="t1"))
+        assert allowed.behavior == "allow"  # a file outside the project, or a .git folder
+        again = await guard.backstop("Read", {}, SimpleNamespace(tool_use_id="t1"))
+        other = await guard.backstop("Bash", {}, SimpleNamespace(tool_use_id="t9"))
+        assert again.behavior == other.behavior == "deny"  # once, and only that call
+
+    asyncio.run(main())
+
+
+def test_git_history_is_removed_by_the_git_tool_not_the_shell(places):
+    decision = decide("Bash", {"command": "rm -rf -- /p/app/.git"}, *places)
+    assert decision.action == "deny" and "remove_git" in decision.reason
+    assert action(places, "Bash", command="rm -f .gitignore") == "ask"  # just a delete
+    remove = decide(GIT_TOOL, {"action": "remove_git"}, *places)
+    assert remove.kind == "delete" and "GitHub isn't touched" in remove.reason
+
+
+def test_deleting_a_repository_says_when_its_the_only_copy(places):
+    def said(name):
+        return decide(GIT_TOOL, {"action": "delete_repo", "names": [name]}, *places).reason
+
+    assert said("vincedevs/site").endswith("(no copy of vincedevs/site here: it's the only one)")
+    clone = places[0].parent / "site" / ".git"
+    clone.mkdir(parents=True)
+    (clone / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/vincedevs/site.git\n'
+    )
+    assert said("vincedevs/site") == "permanently delete the GitHub repository vincedevs/site"
+    assert said("site").endswith("site")  # by name alone too

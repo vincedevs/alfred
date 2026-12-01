@@ -130,6 +130,29 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   `cp skills/answering-from-documents/SKILL.md ~/.alfred/skills/skills/answering-from-documents/`
 
 ### Fixed
+- Secrets aren't committed: `.env`, keys and credential files are ignored in every
+  project, and a commit holding a token (GitHub, OpenAI, AWS, Google, Slack, a private
+  key) is refused, naming the files.
+- The apps and library page needs an access code (on the start card, kept in
+  `~/.alfred/web-code`): others on the same Wi-Fi can't read answer pages, delete files
+  or upload at your cost.
+- `remove_git` refuses while the history exists nowhere else (commits not pushed, or no
+  GitHub copy left) unless you said to lose it, and the question says so.
+- A spoken yes is passed on straight away only when the last thing Alfred said was that
+  "May I…?" question, never a yes to something else he asked.
+- `gh repo sync --force`, `gh repo rename` and `gh repo deploy-key` are always asked.
+- Deleting a GitHub repository says when there's no copy of it here.
+- "Forget…" says what would go and waits for your yes.
+- The website skill publishes only what you asked for (no figures, contacts or personal
+  details unless asked), lists what's on the page, and always says the full address.
+- Starter skills you never changed are brought up to date when Alfred updates them.
+- A yes is no longer overridden: Claude Code asks its own permission callback after the
+  check for some calls anyway (a skill's file, a .git folder), and that callback refused
+  everything; it now lets through exactly the calls the check allowed.
+- A plain spoken yes or no ("Yes, delete them") to the one question waiting is passed on
+  at once, in code, instead of depending on the voice model, which missed quick replies.
+- A project's own git history can be removed (the git tool's `remove_git`, asked first);
+  the shell's `rm` of `.git` is pointed there, since the sandbox can't write it.
 - No more `CanUseToolShadowedWarning` in the terminal on every task (Skill is still
   checked by permissions.py, as every tool is).
 - A name or code is looked for across all files first, and the delegate no longer hands

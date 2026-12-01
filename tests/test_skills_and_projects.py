@@ -3,6 +3,7 @@
 import json
 import subprocess
 
+from alfred import skills as skills_module
 from alfred.projects import GENERAL, Projects
 from alfred.skills import Skills, frontmatter
 
@@ -75,3 +76,19 @@ def test_project_instructions_reach_the_agent(tmp_path):
     assert projects.instructions("app") == ""
     (projects.path("app") / "AGENTS.md").write_text("Use pnpm.")
     assert "Use pnpm." in projects.instructions("app")
+
+
+def test_a_starter_skill_you_never_changed_is_kept_up_to_date(tmp_path, monkeypatch):
+    starters = tmp_path / "starters"
+    for name in ("pages", "notes"):
+        (starters / name).mkdir(parents=True)
+        (starters / name / "SKILL.md").write_text(f"---\nname: {name}\n---\nOld.")
+    monkeypatch.setattr(skills_module, "STARTER_SKILLS", starters)
+    skills = Skills(tmp_path / "skills")
+    (skills.folder / "notes" / "SKILL.md").write_text("---\nname: notes\n---\nMine.")
+    skills.commit("Skills after task 3: notes")  # the agent (or you) changed it
+    for name in ("pages", "notes"):
+        (starters / name / "SKILL.md").write_text(f"---\nname: {name}\n---\nNew.")
+    Skills(tmp_path / "skills")  # the next start
+    assert (skills.folder / "pages" / "SKILL.md").read_text().endswith("New.")
+    assert (skills.folder / "notes" / "SKILL.md").read_text().endswith("Mine.")

@@ -6,6 +6,8 @@ QUESTION_TIMEOUT seconds counts as "no"; so does Alfred restarting meanwhile.
 """
 
 import asyncio
+import re
+import time
 from collections.abc import Callable
 
 from loguru import logger
@@ -14,7 +16,33 @@ from alfred import display
 from alfred.db import Database, Question
 
 QUESTION_TIMEOUT = 5 * 60  # seconds; a voice assistant shouldn't leave things hanging
+HEARD_WITHIN = 120  # a spoken yes or no answers a question asked this many seconds ago
+JUST_ANSWERED = 30  # seconds an answer counts as just given, when the delegate passes it too
 YES = {"yes", "y", "yeah", "yep", "approved"}  # anything else is a no
+
+
+SAYS_YES = {"yes", "yeah", "yep", "yup", "sure"}
+SAYS_NO = {"no", "nope"}
+HEDGES = {"but", "not", "except", "only", "wait", "which", "what", "why", "how", "maybe"}
+
+
+def spoken_decision(text: str) -> str | None:
+    """A short, plain spoken yes or no ("Yes, delete them", "No"), as yes, always or no;
+    None for anything longer, hedged or unclear: the delegate decides those."""
+    words = re.findall(r"[a-z']+", text.lower())
+    if not words or len(words) > 6 or HEDGES & set(words):
+        return None
+    if words[0] in SAYS_NO:
+        return "no"
+    if words[0] in SAYS_YES or words[0] == "always":
+        return "always" if "always" in words or "again" in words else "yes"
+    return None
+
+
+def asked_last(alfred_said: str) -> bool:
+    """His last words were an approval question: they're asked as "May I …?"."""
+    said = alfred_said.lower()
+    return "may i" in said and said.rstrip(" .!\"'”").endswith("?")
 
 
 def is_decision(answer: str | None) -> bool:
@@ -40,6 +68,7 @@ class Questions:
         # Called with each new question: Alfred says it (voice.py), or wakes up to say it.
         self.on_asked: list[Callable[[Question], None]] = []
         self.new_question = asyncio.Event()  # __main__.py wakes Alfred up with this
+        self._answered_at: dict[int, float] = {}  # task -> when its last answer was given
         db.expire_waiting_questions()  # from before a restart: nobody is waiting for those
 
     async def ask(
@@ -75,10 +104,28 @@ class Questions:
         if question is None:
             return None
         logger.info(f"Task {task_id}: you answered {text!r}")
+        self._answered_at[task_id] = time.monotonic()
         self._db.close_question(question.id, "answered", text)
         if future := self._waiting.get(question.id):
             future.set_result(text)
         return question
+
+    def answer_from_speech(self, text: str, alfred_said: str = "") -> Question | None:
+        """You said a plain yes or no while one yes-or-no question waits, just asked, and
+        it was the last thing Alfred said (alfred_said: his last words): it's passed on
+        now, not left to the voice model, which can miss a quick reply. A yes to anything
+        else he asked ("the site, or the repository too?") is left to the voice model."""
+        decision = spoken_decision(text)
+        waiting = [q for q in self.waiting() if q.kind == "approve"]
+        if decision is None or len(waiting) != 1 or not asked_last(alfred_said):
+            return None
+        if time.time() - waiting[0].created_at > HEARD_WITHIN:
+            return None
+        logger.info(f"Task {waiting[0].task_id}: heard {decision!r} in {text!r}")
+        return self.answer(waiting[0].task_id, decision)
+
+    def just_answered(self, task_id: int) -> bool:
+        return time.monotonic() - self._answered_at.get(task_id, -1e9) < JUST_ANSWERED
 
     def waiting(self) -> list[Question]:
         return self._db.waiting_questions()

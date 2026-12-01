@@ -130,3 +130,27 @@ def test_the_library_page_takes_uploads_in_pieces(tmp_path):
             await library.stop()
 
     asyncio.run(main())
+
+
+def test_only_someone_with_the_access_code_gets_in(tmp_path):
+    from alfred.web import access_code
+
+    projects = Projects(tmp_path / "projects")
+    (projects.path("notes") / "index.html").write_text("<p>Notes</p>")
+    code = access_code(tmp_path)
+    assert access_code(tmp_path) == code  # kept, so bookmarks keep working
+    web = start_web(projects, Apps(projects, str), 0, code=code)
+    try:
+        assert fetch(web, "/notes/")[0] == 403  # someone else on the Wi-Fi
+        assert fetch(web, "/notes/?code=wrong")[0] == 403
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+        url = f"http://127.0.0.1:{web.port}"
+        with opener.open(f"{url}/notes/?code={code}", timeout=5) as reply:  # the start card's
+            assert reply.status == 200 and reply.read() == b"<p>Notes</p>"
+            assert reply.url.endswith("/notes/")  # the code isn't left in the address
+        with opener.open(f"{url}/notes/", timeout=5) as reply:  # the cookie, after that
+            assert reply.status == 200
+        assert web.link("library") == f"{web.ip_address}library?code={code}"
+        assert f"?code={code}" in web.address_text()
+    finally:
+        web.stop()

@@ -34,6 +34,7 @@ class Skills:
         if not (root / ".claude-plugin" / "plugin.json").exists():
             self._create()
         self._add_new_starters()
+        self._update_starters()
 
     def _create(self) -> None:
         (self.root / ".claude-plugin").mkdir(parents=True, exist_ok=True)
@@ -53,6 +54,24 @@ class Skills:
         if new:
             self._starters.write_text(json.dumps(sorted(copied)))
             self.commit("Starting skills: " + ", ".join(s.parent.name for s in new))
+
+    def _update_starters(self) -> None:
+        """A starter skill that changed in Alfred, where yours is still as it came: brought
+        up to date. One you or the agent changed is left alone."""
+        updated = []
+        for starter in sorted(STARTER_SKILLS.glob("*/SKILL.md")):
+            name = starter.parent.name
+            mine = self.folder / name
+            if not mine.is_dir() or same_files(starter.parent, mine):
+                continue
+            last = self._git("log", "-1", "--format=%s", "--", f"skills/{name}")
+            untouched = last.startswith(("Starting skills", "Updated starter skills"))
+            if untouched and not self._git("status", "--porcelain", "--", f"skills/{name}"):
+                shutil.rmtree(mine)
+                shutil.copytree(starter.parent, mine)
+                updated.append(name)
+        if updated:
+            self.commit("Updated starter skills: " + ", ".join(updated))
 
     def list(self) -> list[dict]:
         """Every skill: its name and when to use it."""
@@ -89,6 +108,14 @@ class Skills:
             [*GIT, *args], cwd=self.root, capture_output=True, text=True, timeout=30
         )
         return done.stdout.strip()
+
+
+def same_files(a: Path, b: Path) -> bool:
+    """Do two folders hold the same files, byte for byte?"""
+    files = {p.relative_to(a) for p in a.rglob("*") if p.is_file()}
+    if files != {p.relative_to(b) for p in b.rglob("*") if p.is_file()}:
+        return False
+    return all((a / f).read_bytes() == (b / f).read_bytes() for f in files)
 
 
 def frontmatter(text: str) -> dict[str, str]:

@@ -56,11 +56,13 @@ GIT_WRITES = re.compile(
     r"\bgit\s+(?:-[Cc]\s+\S+\s+)*"
     r"(init|clone|add|commit|push|pull|fetch|switch|checkout|merge|remote|config)\b"
 )
+RM_GIT = re.compile(r"\brm\b[^|;&]*\.git\b(?!ignore|attributes|hub|modules)")
 GIT_ASKS = {
     "push": "push",
     "create_repo": "github",
     "publish_pages": "pages",
     "delete_repo": "github-delete",
+    "remove_git": "delete",
 }
 GITHUB_TOOL = "mcp__alfred__github"
 SHELL_GH = re.compile(r"\bgh\s+[a-z]")  # gh can't reach GitHub from the sandbox on a Mac
@@ -124,7 +126,7 @@ def decide(
     if tool == "Bash":
         return _decide_command(tool_input)
     if tool == GIT_TOOL:
-        return _decide_git(tool_input)
+        return _decide_git(tool_input, project)
     if tool == GITHUB_TOOL:
         return _decide_github(tool_input, project)
     if tool == "mcp__alfred__serve_app":  # runs outside the sandbox
@@ -167,6 +169,8 @@ def _decide_command(tool_input: dict) -> Decision:
         return Decision("deny", "commands run in the sandbox")
     if NEVER.search(command):
         return Decision("deny", "that touches secrets or needs admin rights")
+    if RM_GIT.search(command):
+        return Decision("deny", "the shell can't remove .git: use the git tool (remove_git)")
     if GIT_WRITES.search(command):
         return Decision("deny", "the shell can't write .git: use the git tool for that")
     if SHELL_GH.search(command):
@@ -179,7 +183,7 @@ def _decide_command(tool_input: dict) -> Decision:
     return Decision("allow", "a sandboxed command")
 
 
-def _decide_git(tool_input: dict) -> Decision:
+def _decide_git(tool_input: dict, project: Path) -> Decision:
     kind = GIT_ASKS.get(tool_input.get("action", ""))
     if not kind:
         return Decision("allow", "local git")
@@ -187,10 +191,16 @@ def _decide_git(tool_input: dict) -> Decision:
     if kind == "github":
         said = f"create the GitHub repository {tool_input.get('name') or 'for this project'}"
         said += " (private)" if tool_input.get("private") else ""
+    if tool_input.get("action") == "remove_git":
+        said = "delete this project's git history here (GitHub isn't touched)"
+        if tool_input.get("lose_work"):
+            said = "delete this project's git history here, with the work that isn't on GitHub"
     if kind == "github-delete":
         repos = repo_names(tool_input)
         which = "repositories" if len(repos) > 1 else "repository"
         said = f"permanently delete the GitHub {which} {' and '.join(repos) or '(none named)'}"
+        if only := [r for r in repos if not has_local_copy(project.parent, r)]:
+            said += f" (no copy of {' or '.join(only)} here: it's the only one)"
     shown = [f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in tool_input.items()]
     return Decision("ask", said, kind, "git tool: " + " ".join(shown))
 
@@ -232,9 +242,28 @@ def _decide_github(tool_input: dict, project: Path) -> Decision:
         return Decision("ask", f"permanently delete the {noun}", "github-delete", detail)
     if verb == "archive":
         return Decision("ask", f"archive the {noun}", "github-delete", detail)
+    if group == "repo" and verb == "deploy-key" and target != "list":
+        return Decision("ask", "give a key access to a GitHub repository", "github-access", detail)
+    if group == "repo" and verb == "sync" and any(a in ("--force", "-f") for a in args):
+        said = "overwrite a branch on GitHub (gh repo sync --force)"
+        return Decision("ask", said, "github-delete", detail)
+    if group == "repo" and verb == "rename":
+        said = f"rename the GitHub repository{' ' + words[2] if len(words) > 2 else ''}"
+        return Decision("ask", said + " (its links and site stop working)", "github-delete", detail)
     if group == "repo" and any(a.startswith("--visibility") for a in args):
         return Decision("ask", f"change who can see the {noun}", "github-access", detail)
     return Decision("ask", f"{verb or 'change'} the {noun}", "github", detail)
+
+
+def has_local_copy(projects: Path, repo: str) -> bool:
+    """Is there a clone of this GitHub repository among the projects here?"""
+    wanted = repo.lower().removesuffix(".git").strip("/")
+    for config in projects.glob("*/.git/config"):
+        for url in re.findall(r"url\s*=\s*(\S+)", config.read_text(errors="replace")):
+            path = url.lower().removesuffix(".git").rstrip("/").split("github.com", 1)[-1]
+            if path.endswith("/" + wanted) or path.lstrip(":/") == wanted:
+                return True
+    return False
 
 
 def _api_endpoint(args: list[str]) -> str:
@@ -277,14 +306,17 @@ class Guard:
         self._declined: set[tuple[int, str]] = set()  # (task, action) you said no to
         self._always: dict[tuple[str, str], date] = {}  # (project, kind) -> the day allowed
         self.refused: set[str] = set()  # tool calls refused here
+        self._approved: set[str] = set()  # tool calls allowed here, for backstop()
 
     def hook_for(self, task_id: int, project: Path):
         async def pre_tool_use(hook_input: dict, tool_use_id, _context) -> dict:
             allowed, reason = await self.check(
                 task_id, project, hook_input["tool_name"], hook_input.get("tool_input") or {}
             )
-            if not allowed:
-                self.refused.add(tool_use_id or hook_input.get("tool_use_id", ""))
+            call = tool_use_id or hook_input.get("tool_use_id", "")
+            if len(self._approved) > 10_000:  # most never reach the backstop: forget them
+                self._approved.clear()
+            (self._approved if allowed else self.refused).add(call)
             return {
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
@@ -294,6 +326,19 @@ class Guard:
             }
 
         return pre_tool_use
+
+    async def backstop(self, tool: str, _input: dict, context) -> object:
+        """The SDK's can_use_tool, which Claude Code consults after the hook for some calls
+        anyway (a file outside the project, a .git folder): exactly the calls the hook
+        allowed go through, once; anything else is refused."""
+        from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+
+        call = getattr(context, "tool_use_id", None) or ""
+        if call and call in self._approved:
+            self._approved.discard(call)
+            return PermissionResultAllow()
+        logger.warning(f"Refused {tool}: it skipped the permission check")
+        return PermissionResultDeny(message="Not allowed.")
 
     async def check(
         self, task_id: int, project: Path, tool: str, tool_input: dict

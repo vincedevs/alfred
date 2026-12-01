@@ -27,7 +27,7 @@ from alfred.projects import Projects
 from alfred.questions import Questions
 from alfred.reminders import Reminders
 from alfred.skills import Skills
-from alfred.web import WebShare, lan_ip, start_web
+from alfred.web import WebShare, access_code, lan_ip, start_web
 
 
 @dataclass
@@ -72,7 +72,7 @@ class Services:
             reranker(config),
         )
         library.start()
-        web = start_web(projects, apps, config.web_port, library)
+        web = start_web(projects, apps, config.web_port, library, access_code(config.data_dir))
         pages = web.address_text() if web else ""
         agent = Agent(
             db,

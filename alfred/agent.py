@@ -30,7 +30,6 @@ from claude_agent_sdk import (
     CanUseToolShadowedWarning,
     ClaudeAgentOptions,
     HookMatcher,
-    PermissionResultDeny,
     ResultMessage,
     SystemMessage,
     ToolUseBlock,
@@ -51,12 +50,13 @@ from alfred.memory import Memory
 from alfred.permissions import Guard
 from alfred.projects import Projects
 from alfred.questions import QUESTION_TIMEOUT, Questions
-from alfred.repo import ACTIONS, Git
+from alfred.repo import ACTIONS, IGNORED, Git
 from alfred.skills import Skills
 
 # skills="all" lets the Skill tool past can_use_tool, and the SDK warns on every task.
 # Nothing is let past permissions.py: it checks every call, Skill too, in the PreToolUse
-# hook, which is what the warning recommends; can_use_tool is only a backstop.
+# hook, which is what the warning recommends; can_use_tool (Guard.backstop) lets through
+# only the calls the hook allowed.
 warnings.filterwarnings("ignore", category=CanUseToolShadowedWarning)
 
 TOOLS = [
@@ -117,7 +117,7 @@ class Agent:
         )
         self._ignore_file = config.data_dir / "gitignore"  # the caches agent work leaves
         self._ignore_file.parent.mkdir(parents=True, exist_ok=True)
-        self._ignore_file.write_text(".cache/\n.alfred/\n")
+        self._ignore_file.write_text("\n".join(IGNORED) + "\n")
         self.git = Git(config.github_token, self._ignore_file)  # also the health check's
         self._slots = asyncio.Semaphore(MAX_AT_ONCE)
         self._project_locks: dict[str, asyncio.Lock] = {}
@@ -291,7 +291,7 @@ class Agent:
                 )
             },
             hooks={"PreToolUse": [guard], "Stop": [HookMatcher(hooks=[checked_answers(answer)])]},
-            can_use_tool=refuse_unchecked,
+            can_use_tool=self._guard.backstop,
             sandbox={
                 "enabled": True,
                 "allowUnsandboxedCommands": False,
@@ -397,7 +397,9 @@ def alfred_server(
         "create_repo (name, private, description: on the user's GitHub account) | "
         "publish_pages (path: / or /docs; waits until the site is live, gives its address) | "
         "delete_repo (names: every repository to delete, on their account, in one call: one "
-        "question for all). Anything else on GitHub: the github tool.",
+        "question for all) | remove_git (this project's .git folder, here only; lose_work: true "
+        "only if the user said to lose what isn't pushed). Anything else on GitHub: the "
+        "github tool.",
         {
             "type": "object",
             "properties": {
@@ -411,6 +413,7 @@ def alfred_server(
                 "private": {"type": "boolean"},
                 "description": {"type": "string"},
                 "path": {"type": "string"},
+                "lose_work": {"type": "boolean"},
             },
             "required": ["action"],
         },
@@ -645,12 +648,6 @@ async def check_answer(library: Library, project: str, pages: Path | None, args:
     if any(library.scanned_at(c.get("document", ""), c.get("location", "")) for c in files):
         say.append("Say 'from the scanned copy' where it is.")
     return result | ({"say": " ".join(say)} if say else {})
-
-
-async def refuse_unchecked(tool_name: str, _input: dict, _context) -> PermissionResultDeny:
-    """permissions.py answers first; anything that still asks is refused, not run."""
-    logger.warning(f"Refused {tool_name}: it skipped the permission check")
-    return PermissionResultDeny(message="Not allowed.")
 
 
 def sandbox_installed() -> bool:
