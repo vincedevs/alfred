@@ -310,7 +310,7 @@ def test_the_agent_checks_its_answer_before_giving_it(run, tmp_path):
         scan = {"document": "Lease", "location": "page 3", "quote": "two months' rent"}
         accepted = await call("cite_answer", answer="Sixty days.", citations=[right, scan])
         assert accepted["checked"] and "scanned copy" in accepted["say"]
-        assert accepted["page"].startswith("pages/home/answer-")
+        assert accepted["page_file"].startswith("pages/home/answer-")
         assert len(list(pages.glob("answer-*.html"))) == 1
         empty = await call("cite_answer", answer="Sixty days.", citations=[])
         assert empty["checked"] is False  # an answer from documents needs a citation

@@ -326,4 +326,5 @@ def test_his_goodbye_ends_the_conversation():
     from alfred.voice import is_goodbye
 
     assert is_goodbye("Goodnight, sir.") and is_goodbye("I'll hand that off, sir. Goodnight, sir.")
+    assert is_goodbye("Good night, sir.") and is_goodbye("Good-night, sir!")  # how he spells it
     assert not is_goodbye("Goodnight to you too, sir. What else?") and not is_goodbye("Yes, sir.")

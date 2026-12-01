@@ -326,8 +326,9 @@ def end_if_out_of_credits(worker) -> asyncio.Event:
 
 def is_goodbye(text: str) -> bool:
     """Alfred ends a conversation by saying "Goodnight, sir." (prompts/voice.md), so it
-    closes the moment that's played, with no round trip through the delegate."""
-    return re.sub(r"[^a-z ]", "", text.lower()).strip().endswith("goodnight sir")
+    closes the moment that's played, with no round trip through the delegate. However he
+    spells it: "Good night, sir." too."""
+    return re.sub(r"[^a-z]", "", text.lower()).endswith("goodnightsir")
 
 
 def log_conversation(llm, user_turns, alfred_turns, on_line, on_delegation=None) -> None:

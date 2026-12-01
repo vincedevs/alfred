@@ -641,7 +641,8 @@ async def check_answer(library: Library, project: str, pages: Path | None, args:
             answer_page(args["answer"], citations, library, args.get("title") or ""),
             encoding="utf-8",
         )
-        result["page"] = f"pages/{project}/{page.name} on the apps page"
+        result["page"] = "on the apps page (say just that: its file name isn't for reading out)"
+        result["page_file"] = f"pages/{project}/{page.name}"
     say = []
     if urls:
         say.append("Say which facts are from their files and which from the web.")

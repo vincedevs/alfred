@@ -130,6 +130,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   `cp skills/answering-from-documents/SKILL.md ~/.alfred/skills/skills/answering-from-documents/`
 
 ### Fixed
+- "Good night, sir." (two words) ends the conversation too: only "Goodnight" did, so he
+  said goodbye and stayed awake.
+- An answer page is "on the apps page", not its file name read out letter by letter.
 - Secrets aren't committed: `.env`, keys and credential files are ignored in every
   project, and a commit holding a token (GitHub, OpenAI, AWS, Google, Slack, a private
   key) is refused, naming the files.
