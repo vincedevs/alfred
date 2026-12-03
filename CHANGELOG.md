@@ -110,6 +110,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - **Names in your files** reach GPT-Live, so it hears them right.
 
 ### Changed
+- **The voice is GPT-Live 1.1** (was 1): it hears letters, numbers and mixed languages
+  more accurately and keeps one accent, at the same price. `ALFRED_LIVE_MODEL=gpt-live-1`
+  switches back.
 - Dependencies updated: Pipecat 1.17 (its own resampler instead of soxr and resampy),
   the Claude Agent SDK 0.2.189, OpenAI 3.60, httpx 0.29, loguru 0.8, LiveKit 1.3,
   onnxruntime 1.32 and others. A permission check that fails or times out now blocks

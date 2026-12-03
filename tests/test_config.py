@@ -9,7 +9,7 @@ KEY = {"OPENAI_API_KEY": "sk-test"}
 
 def test_defaults_need_only_the_api_key():
     config = load_config(KEY)
-    assert (config.live_model, config.delegate_model) == ("gpt-live-1", "gpt-6-luna")
+    assert (config.live_model, config.delegate_model) == ("gpt-live-1.1", "gpt-6-luna")
     assert config.agent_model == "claude-haiku-5-5"
     assert config.wakeword_dir == PROJECT_ROOT / "models"
     assert config.github_token is None and config.web_port is None

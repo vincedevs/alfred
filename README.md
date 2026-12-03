@@ -70,7 +70,7 @@ How it works: [docs/architecture.md](docs/architecture.md).
 
 ## Setup
 
-You need an OpenAI API key (`gpt-live-1`, `gpt-6-luna`) and a Claude sign-in (your Claude
+You need an OpenAI API key (`gpt-live-1.1`, `gpt-6-luna`) and a Claude sign-in (your Claude
 plan via `claude setup-token`, or an API key); for GitHub, a fine-grained token. Then, on
 the Raspberry Pi or a Mac:
 

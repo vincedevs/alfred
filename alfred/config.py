@@ -29,7 +29,7 @@ class ConfigError(Exception):
 @dataclass(frozen=True)
 class Config:
     openai_api_key: str = field(repr=False)
-    live_model: str = "gpt-live-1"  # the voice: hears, thinks and speaks
+    live_model: str = "gpt-live-1.1"  # the voice: hears, thinks and speaks
     delegate_model: str = "gpt-6-luna"  # runs GPT-Live's tool calls and web searches
     voice: str | None = None  # GPT-Live's voice; None lets OpenAI pick
     agent_model: str = "claude-haiku-5-5"  # the agent that does the work
