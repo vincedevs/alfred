@@ -80,7 +80,8 @@ the Raspberry Pi or a Mac:
 
 It installs only what is missing: [uv](https://docs.astral.sh/uv/) and the Python
 packages, the agent's sandbox (`bubblewrap`, `socat`; built into macOS), `git` and the
-GitHub CLI, PortAudio, and LibreOffice for old Office files (`--no-office` skips it). It
+GitHub CLI, PortAudio, and LibreOffice, which reads old Office files and works out the
+formulas in spreadsheets made by scripts (`--no-office` skips it). It
 makes `.env` from `.env.example` and says which keys are missing. `--service` (Linux)
 starts Alfred at boot. On a Mac, allow microphone access for your terminal when asked.
 

@@ -3,7 +3,8 @@
 # it installs only what is missing and never overwrites your .env.
 #
 #   ./setup.sh               everything
-#   ./setup.sh --no-office   without LibreOffice (only needed for old .doc, .ppt, .rtf files)
+#   ./setup.sh --no-office   without LibreOffice (it reads old .doc, .ppt and .rtf files,
+#                            and works out spreadsheets made by scripts)
 #   ./setup.sh --service     also start Alfred at boot (Linux: a systemd user service)
 set -euo pipefail
 
