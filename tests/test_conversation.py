@@ -1,6 +1,7 @@
 """The conversation's parts: closing when quiet, the delegate's tools, and announcements."""
 
 import asyncio
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from alfred import idle
@@ -49,6 +50,8 @@ def timer(monkeypatch, busy=False):
 def test_quiet_warns_then_closes(monkeypatch):
     async def main():
         fake, closed, quiet = timer(monkeypatch)
+        clock = SimpleNamespace(monotonic=lambda: 1_234_567.891)  # a Pi up for days
+        monkeypatch.setattr(idle, "time", clock)  # idle.py's clock only, not asyncio's
         await quiet.on_idle()
         assert fake.played == ["tone"] and fake.frames == []
         await asyncio.sleep(0.1)

@@ -51,8 +51,10 @@ class QuietTimer:
         if self._closing_soon:
             return
         now = time.monotonic()
-        self._quiet_since = self._quiet_since or now - self._interval
-        quiet = now - self._quiet_since
+        if self._quiet_since is None:  # Pipecat saw no Alfred for a whole interval: exactly
+            self._quiet_since, quiet = now - self._interval, self._interval
+        else:
+            quiet = now - self._quiet_since
         if quiet < self._interval:  # you spoke since Alfred last did: he's about to answer
             return
         if self._is_busy() and quiet < KEEP_OPEN_SECONDS:
