@@ -52,6 +52,7 @@ from alfred.projects import Projects
 from alfred.questions import QUESTION_TIMEOUT, Questions
 from alfred.repo import ACTIONS, IGNORED, Git
 from alfred.skills import Skills
+from alfred.spoken import amounts_said
 
 # skills="all" lets the Skill tool past can_use_tool, and the SDK warns on every task.
 # Nothing is let past permissions.py: it checks every call, Skill too, in the PreToolUse
@@ -655,6 +656,8 @@ async def check_answer(library: Library, project: str, pages: Path | None, args:
     say = []
     if urls:
         say.append("Say which facts are from their files and which from the web.")
+    if numbers := amounts_said(args["answer"]):
+        say.append(numbers)
     seen = {library.seen_as(c.get("document", ""), c.get("location", "")) for c in files} - {""}
     if seen:
         said = " or ".join(f"'from the {how}'" for how in sorted(seen))

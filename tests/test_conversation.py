@@ -68,6 +68,19 @@ def test_speaking_after_the_warning_keeps_it_open(monkeypatch):
     asyncio.run(main())
 
 
+def test_no_tone_while_his_answer_to_you_is_coming(monkeypatch):
+    async def main():  # you asked after his last words: the quiet counts from your question
+        fake, _, quiet = timer(monkeypatch)
+        quiet.you_spoke()
+        await quiet.on_idle()
+        assert fake.played == [] and fake.frames == []
+        quiet._quiet_since -= 25  # then nobody speaks for the whole time: the tone
+        await quiet.on_idle()
+        assert fake.played == ["tone"]
+
+    asyncio.run(main())
+
+
 def test_stays_open_while_the_agent_works(monkeypatch):
     async def main():
         fake, _, quiet = timer(monkeypatch, busy=True)
@@ -166,6 +179,18 @@ def test_the_delegate_hands_work_to_the_agent(tmp_path):
         assert db.untold_results() == []  # answered now, not again later
         await tools["task_status"](params)
         assert params.result["tasks"][0]["result"] == "Did it in portfolio."
+
+    asyncio.run(main())
+
+
+def test_the_clock_gives_the_time_now_not_when_the_conversation_began(tmp_path):
+    async def main():
+        _, _, agent, tools = services(tmp_path, None)
+        params = Params()
+        await tools["clock"](params)
+        now = agent._config.now()
+        assert params.result["now"].startswith(f"{now:%A %d %B %Y}")
+        assert "When this conversation started" in agent._config.context_text()
 
     asyncio.run(main())
 

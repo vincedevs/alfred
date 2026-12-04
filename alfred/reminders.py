@@ -25,6 +25,10 @@ class Reminders:
         self.changed = asyncio.Event()  # one was added or cancelled: re-plan the wait
         self._spoke_up_for: set[int] = set()  # due ones Alfred already woke up for
 
+    def now(self) -> datetime:
+        """The time where the user is."""
+        return datetime.now(self._tz)
+
     def add(
         self, text: str, kind: str, at: str = "", in_minutes: float = 0, repeat: str = ""
     ) -> Reminder:
@@ -36,7 +40,7 @@ class Reminders:
         if repeat and kind == "timer":
             raise ValueError("a timer can't repeat: make it a reminder or an alarm")
         if in_minutes > 0:
-            due = datetime.now(self._tz) + timedelta(minutes=in_minutes)
+            due = self.now() + timedelta(minutes=in_minutes)
         elif at:
             due = datetime.fromisoformat(at)
             due = due if due.tzinfo else due.replace(tzinfo=self._tz)
@@ -96,7 +100,7 @@ class Reminders:
 
     def spoken(self, timestamp: float) -> str:
         when = datetime.fromtimestamp(timestamp, self._tz)
-        today = datetime.now(self._tz).date()
+        today = self.now().date()
         day = "" if when.date() == today else f"{when:%A %d %B}, "
         return day + f"{when:%I:%M %p}".lstrip("0")
 

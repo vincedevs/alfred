@@ -306,6 +306,7 @@ class Guard:
         self._questions, self._audit = questions, audit
         self._skills, self._tz, self._library = skills, tz, library
         self._declined: set[tuple[int, str]] = set()  # (task, action) you said no to
+        self._said_yes: set[tuple[int, str, str]] = set()  # (task, action, exact command)
         self._always: dict[tuple[str, str], date] = {}  # (project, kind) -> the day allowed
         self._approved: dict[str, None] = {}  # tool calls allowed here, for backstop()
 
@@ -371,6 +372,9 @@ class Guard:
             return True, "approved (standing)"
         if (task_id, decision.reason) in self._declined:
             return False, "declined before"
+        asked = (task_id, decision.reason, decision.detail)
+        if asked in self._said_yes:  # the same command again (a retry): not asked twice
+            return True, "approved (this task, this command)"
         answer = await self._questions.ask(
             task_id, "approve", f"May I {decision.reason}?", detail=decision.detail
         )
@@ -378,6 +382,7 @@ class Guard:
             self._always[standing] = today
             return True, "approved for today"
         if is_yes(answer) or is_always(answer):  # never-trusted kinds: yes, this once
+            self._said_yes.add(asked)
             return True, "approved"
         self._declined.add((task_id, decision.reason))
         return False, "no answer" if answer is None else "declined"

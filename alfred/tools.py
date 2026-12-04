@@ -22,6 +22,7 @@ from alfred.memory import Memory
 from alfred.music import Music, MusicError
 from alfred.questions import Questions, is_decision
 from alfred.reminders import Reminders
+from alfred.spoken import amounts_said
 
 QUICK_ANSWER_SECONDS = 12  # work done within this is answered straight away
 RETRY_MINUTES = 30  # a request this soon after a failed task in its project is a retry
@@ -207,6 +208,11 @@ def delegate_tools(
             return
         await params.result_callback({"set": reminders.describe(reminder)})
 
+    async def clock(params: FunctionCallParams):
+        """The date and time right now, where the user is. Ask it for the time, the date or
+        the day: the time in your instructions is when this conversation started."""
+        await params.result_callback({"now": f"{reminders.now():%A %d %B %Y, %I:%M %p}"})
+
     async def list_reminders(params: FunctionCallParams):
         """The reminders, timers and alarms still to come, soonest first."""
         await params.result_callback(
@@ -387,7 +393,7 @@ def delegate_tools(
 
     return [
         do_task, task_status, answer_task, stop_task,
-        remember, recall, forget, remind, list_reminders, cancel_reminder,
+        remember, recall, forget, clock, remind, list_reminders, cancel_reminder,
         list_apps, stop_app, restart_app, list_documents, search_files, check_answer_from_files,
         read_large_scan,
         list_skills, forget_skill, self_check,
@@ -419,9 +425,10 @@ async def account_call(call, service: str):
 
 
 def describe(task: Task) -> dict:
+    numbers = amounts_said(task.result or "")
     return {
         "task_id": task.id,
         "project": task.project,
         "status": task.status,
         "result": task.result,
-    }
+    } | ({"say": numbers} if numbers else {})

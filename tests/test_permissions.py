@@ -361,6 +361,26 @@ def test_always_never_covers_what_is_always_asked(places, tmp_path):
     asyncio.run(main())
 
 
+def test_a_yes_covers_the_same_command_again_in_that_task_only(places, tmp_path):
+    async def main():
+        questions = Questions(Database(tmp_path / "alfred.db"))
+        guard = Guard(questions, AuditLog(tmp_path / "audit.jsonl"), places[1], ZoneInfo("UTC"))
+        delete = {"action": "delete_repo", "name": "old-site"}
+        first = asyncio.create_task(guard.check(7, places[0], GIT_TOOL, delete))
+        await asyncio.sleep(0.01)
+        questions.answer(7, "yes")
+        assert (await first)[0] is True
+        assert (await guard.check(7, places[0], GIT_TOOL, delete))[0] is True  # not asked twice
+        other = {"action": "delete_repo", "name": "main-site"}  # a different command: asked
+        second = asyncio.create_task(guard.check(7, places[0], GIT_TOOL, other))
+        await asyncio.sleep(0.01)
+        assert "delete" in questions.waiting()[0].text
+        questions.answer(7, "no")
+        assert (await second)[0] is False
+
+    asyncio.run(main())
+
+
 @pytest.mark.parametrize(
     "command",
     ["cat ~/.alfred/google-login.json", "cp ~/.alfred/spotify-login.json .", "cat ../../web-code"],

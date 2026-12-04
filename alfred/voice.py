@@ -214,6 +214,7 @@ class Conversation:
         if who == "You":  # a plain yes or no to the "May I…?" he just asked, at once
             self.services.questions.answer_from_speech(text, self._alfred_said)
             self._alfred_said = ""
+            self.timer.you_spoke()  # his answer is coming: no closing tone meanwhile
         if who == "Alfred" and text:  # all he said since you last spoke (a turn may split)
             self._alfred_said = f"{self._alfred_said} {text}".strip()
         if who == "Alfred":

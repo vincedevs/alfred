@@ -217,3 +217,30 @@ def test_search_gives_the_whole_passage(tmp_path):
         assert "Leo M. Park" in hit["passage"]  # the end of the passage, not cut off
 
     with_library(tmp_path, body)
+
+
+def test_a_name_said_in_full_finds_its_row_among_rows_alike(tmp_path):
+    from alfred.library import word_pairs
+
+    assert {"betty twin", "twin pack"} <= word_pairs("How much is the Betty Twin Pack at 7-Eleven?")
+    assert word_pairs("Coca-Cola can 330 ml") == {"coca cola", "cola can", "can 330", "330ml"}
+    assert word_pairs("Who is the CIO of the university") == set()  # everyday words: none
+
+    async def body(library):
+        header = "SKU,Product Name,Brand,Category,Unit Price (PHP),Unit Cost (PHP)\n"
+        rows = [  # Betty's other products, and other brands' twin packs: the words, apart
+            f"SKU-{n},Betty Tissue Pack {n},Betty,Personal Care,{n}.50,{n}.25" if n % 2 else
+            f"SKU-{n},Twin Soap Pack {n},Safeguard,Personal Care,{n}.50,{n}.25"
+            for n in range(1, 900)
+        ]  # fmt: skip
+        rows[640] = "SKU-641,Betty Twin Pack,Betty,Personal Care,94.06,68.53"
+        await ready(library, "store.csv", (header + "\n".join(rows)).encode())
+        first = library._by_phrase(word_pairs("Betty Twin Pack"), None, [])[0]
+        text = library._sql("SELECT text FROM chunks WHERE rowid = ?", (first,))[0][0]
+        assert "Betty Twin Pack" in text  # first, over rows that have the words apart
+        found = await library.search(
+            "unit price of the product named Betty Twin Pack", words="Betty Twin Pack"
+        )
+        assert "Betty Twin Pack" in found[0]["passage"]
+
+    with_library(tmp_path, body)

@@ -1,9 +1,10 @@
 """When a conversation closes. GPT-Live bills for every open second, silence included.
 
-After about `idle_seconds` without Alfred speaking or working, a soft tone plays; if
-nobody speaks within WARNING_SECONDS, the session closes. Speaking after the tone keeps it
-open and starts the count again. While the agent works or waits for your answer, it stays
-open up to KEEP_OPEN_SECONDS. Told to go to sleep, it closes once his goodbye has ended.
+After about `idle_seconds` without anyone speaking or Alfred working, a soft tone plays;
+if nobody speaks within WARNING_SECONDS, the session closes. Speaking starts the count
+again (his answer is on its way), and speaking after the tone keeps it open. While the
+agent works or waits for your answer, it stays open up to KEEP_OPEN_SECONDS. Told to go
+to sleep, it closes once his goodbye has ended.
 """
 
 import asyncio
@@ -52,6 +53,8 @@ class QuietTimer:
         now = time.monotonic()
         self._quiet_since = self._quiet_since or now - self._interval
         quiet = now - self._quiet_since
+        if quiet < self._interval:  # you spoke since Alfred last did: he's about to answer
+            return
         if self._is_busy() and quiet < KEEP_OPEN_SECONDS:
             return
         logger.info(f"Quiet for {quiet:.0f} s: warning tone, closing in {WARNING_SECONDS} s")
@@ -65,10 +68,12 @@ class QuietTimer:
             self._cancel()
 
     def you_spoke(self) -> None:
-        """You spoke after the tone: stay, and count again."""
-        if self._closing_soon and not self._sleeping:
+        """You spoke: the quiet counts from now, and after the tone it stays open."""
+        if self._sleeping:
+            return
+        self._quiet_since = time.monotonic()
+        if self._closing_soon:
             logger.info("Speech after the warning: staying open")
-            self._quiet_since = None
             self._cancel()
 
     def sleep_after_goodbye(self) -> None:

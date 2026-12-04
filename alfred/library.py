@@ -50,7 +50,7 @@ from pathlib import Path
 from loguru import logger
 
 from alfred import display
-from alfred.memory import words_in
+from alfred.memory import COMMON_WORDS, words_in
 
 PDF = {".pdf"}
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
@@ -103,6 +103,7 @@ RECORD_FILES = ROWS | {".log", ".tsv", ".jsonl"}  # rows and lines, not prose
 RECORDS_FROM_MB = 10  # such a file this big is records: found by keyword, never embedded
 # (a 1 GB log is a million lines: hours of embedding and about $40, for lines that keyword
 # search and find_text already find exactly)
+PHRASE_WEIGHT = 2.0  # words side by side as the user said them: the surest match there is
 RECORDS_WEIGHT = 0.5  # records count half in a search of every file, so documents lead
 FOUND_EACH_WAY = 40  # candidates from each search before the rankings are merged
 FUSION_K = 60  # reciprocal rank fusion: score = sum of 1 / (60 + rank)
@@ -1154,6 +1155,9 @@ class Library:
         # (ranking, weight): with every file searched, documents and records are searched
         # apart, so a million log lines can't push the documents out of the candidates
         ranked = [(await asyncio.to_thread(self._by_keyword, keywords, doc, records), 1.0)]
+        if pairs := word_pairs(words or query):  # the user's own: "Betty Twin Pack", "AI 406"
+            found = await asyncio.to_thread(self._by_phrase, pairs, doc, records)
+            ranked.append((found, PHRASE_WEIGHT))
         if records:
             found = await asyncio.to_thread(self._by_keyword, keywords, None, records, True)
             ranked.append((found, RECORDS_WEIGHT))
@@ -1292,6 +1296,29 @@ class Library:
         args = [" OR ".join(f'"{w}"' for w in words)]
         args += [doc.id] if doc else list(records)
         return [row[0] for row in self._sql(sql, [*args, FOUND_EACH_WAY])]
+
+    def _by_phrase(self, pairs: set[str], doc: Document | None, records: list[str]) -> list[int]:
+        """Passages with the words side by side, those with the most of the rarer pairs
+        first (the whole name over a passage that repeats one part of it, a row's own name
+        over the header every row shares), then by keyword score: a product, branch or
+        person named in full outranks passages that only share its common words."""
+        marks = ",".join("?" * len(records))
+        where = " AND doc_id = ?" if doc else f" AND doc_id NOT IN ({marks})" if records else ""
+        sql = (
+            f"SELECT rowid, text FROM chunks WHERE chunks MATCH ?{where}"
+            " ORDER BY bm25(chunks, 2.0, 1.0) LIMIT ?"
+        )
+        args = [" OR ".join(f'"{pair}"' for pair in sorted(pairs))]
+        args += [doc.id] if doc else list(records)
+        found = self._sql(sql, [*args, FOUND_EACH_WAY * 2])
+        covered = []  # the pairs each passage has
+        for row in found:
+            said = f" {' '.join(re.findall(r'[a-z0-9]+', row['text'].lower()))} "
+            covered.append({pair for pair in pairs if f" {pair} " in said})
+        many = Counter(pair for has in covered for pair in has)  # in a table's header: all
+        score = [sum(1 / many[pair] for pair in has) for has in covered]  # rare pairs count
+        order = sorted(range(len(found)), key=lambda i: (-score[i], i))
+        return [found[i]["rowid"] for i in order[:FOUND_EACH_WAY]]
 
     async def _by_meaning(self, query: str, doc: Document | None) -> list[int]:
         (vector,) = await self._embedder([query])
@@ -1765,6 +1792,20 @@ def unsaved_formulas(path: Path) -> bool:
     except (zipfile.BadZipFile, OSError):
         return False  # read as it is; the reader says what's wrong with it
     return False
+
+
+def word_pairs(text: str) -> set[str]:
+    """Each two words side by side, as said ("betty twin", "twin pack"), for phrase search:
+    names, products and codes, not everyday phrasing ("of the"), so both must be uncommon.
+    A number and its unit also as one word, as files write sizes ("330 ml": "330ml")."""
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    pairs = set()
+    for a, b in zip(words, words[1:], strict=False):
+        if a.isdigit() and b.isalpha() and len(b) <= 3:
+            pairs.add(a + b)
+        elif not {a, b} & COMMON_WORDS and len(a) > 1 and len(b) > 1:
+            pairs.add(f"{a} {b}")
+    return pairs
 
 
 def is_picture(location: str) -> bool:

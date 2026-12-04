@@ -101,7 +101,8 @@ class Config:
     def context_text(self) -> str:
         """For every prompt: the time and where the user is."""
         return (
-            f"\n\n## Now\n{self.now():%A %d %B %Y, %I:%M %p} where the user is: {self.home} "
+            f"\n\n## When this conversation started\n{self.now():%A %d %B %Y, %I:%M %p} where "
+            f"the user is: {self.home} "
             f"({self.timezone}). Assume this place and its units, currency and dates unless "
             "the user says otherwise."
         )

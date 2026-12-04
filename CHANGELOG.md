@@ -168,6 +168,21 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   `cp skills/answering-from-documents/SKILL.md ~/.alfred/skills/skills/answering-from-documents/`
 
 ### Fixed
+- **He no longer falls asleep while his answer is coming:** your question didn't count as
+  activity, so a reply that took a few seconds could meet the closing tone and be cut off
+  mid-sentence. The quiet now counts from whoever spoke last.
+- **Amounts are said right:** GPT-Live read "₱2,727,742.23" in pieces, so it sounded like
+  thousands. Every figure with thousands commas in an answer or task result now reaches
+  his voice with its words ("two million, seven hundred twenty-seven thousand, ... pesos
+  and twenty-three centavos"); phone numbers, codes and years are left alone.
+- **A product, branch or person named in full is found:** in a big table every passage
+  shares the header's words, so "Betty Twin Pack at 7-Eleven" found Mighty Mart's row but
+  not 7-Eleven's. Search now also ranks passages with your words side by side (rarer
+  pairs first, "330 ml" as "330ml"), counted double.
+- **The time is asked, not remembered:** he took the time from when the conversation
+  began, so 20 minutes in he was 20 minutes out. A clock tool gives the time now.
+- **One yes per command:** a task retrying the same command after your yes isn't asked
+  again; a different command still is.
 - **Several PDFs at once no longer crash Alfred:** the library's two workers opened PDFs
   with pdfium at the same time, which isn't thread-safe; a zip of PDFs could end the
   process ("double free or corruption"). PDFs now take turns.
