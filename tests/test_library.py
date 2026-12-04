@@ -439,6 +439,7 @@ def test_caps_and_space_are_kept(tmp_path, monkeypatch):
     with pytest.raises(Refused, match="library is full"):
         library.check_upload("notes.txt", 10_000)
     roomy = make(tmp_path / "roomy")
+    monkeypatch.setattr(library_module, "KEEP_FREE_GB", 10)  # off for the other tests
     monkeypatch.setattr(
         library_module.shutil, "disk_usage", lambda _p: type("U", (), {"free": 10 << 30})()
     )
