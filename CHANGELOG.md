@@ -5,6 +5,24 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## 1.2.0
 
 ### Added
+- **Spreadsheets made by scripts are worked out:** a workbook whose formulas have no saved
+  results (written by openpyxl or another program that doesn't calculate) is recalculated
+  by LibreOffice when it's added, on a copy; the file itself isn't changed. Every formula
+  cell now reads as its result with its formula beside it, so a figure can be explained
+  and a wrong formula noticed; one that depends on the day says when it was calculated,
+  one that reads another workbook says so, and errors (#DIV/0!) are kept. `.xls` goes the
+  same way. Without LibreOffice, or if it fails, the formulas are read as before.
+- **Spreadsheets read as they're shown:** numbers keep their format (33.6%, 2,727,742.23,
+  dates without a midnight time), and charts are read as a table of their figures by
+  category ("sheet Sales Analysis, chart 1"), from the cells they draw, as calculated.
+  Each row carries its row number, to find and cite it by, and a formula repeated down a
+  column is shown once, where it starts, so thousands of copies don't crowd out the
+  figures (or match every search for a word inside them).
+- **Figures a file states about itself are checked:** a dashboard total, a status column
+  or a label like "(16 hrs)" is checked against the raw data it comes from, and both are
+  given if they disagree. Ties are named, a name that fits several people is never
+  narrowed to one, and rows matched across files say which column they matched on. The
+  delegate hands sums, counts and totals to the agent.
 - **Data analysis and machine learning:** a new starter skill, `analysing-data-and-ml`:
   EDA, then a sound scikit-learn model (a held-out test set, a fixed seed, a baseline,
   cross-validation, preprocessing in a pipeline, no leakage), delivered as code, uv
@@ -29,7 +47,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - **Diagrams are read:** a PowerPoint flowchart's joined shapes and SmartArt come straight
   from the file; loose drawings are shown to Claude as the slide; PDF pages with drawn
   diagrams are shown to Claude as the page (a table drawn with lines or cells isn't taken
-  for one). A deck is opened once for its text and diagrams, which a large one notices.
+  for one, but a page of many short labels, a flowchart's boxes, is). A deck is opened
+  once for its text and diagrams, which a large one notices.
 - **Markdown is split by its headings,** so a passage is cited by its section.
 - **Old Office files** (`.doc`, `.ppt`, `.rtf`, OpenDocument) are converted by LibreOffice
   and cited by their own name.
@@ -122,6 +141,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - **Names in your files** reach GPT-Live, so it hears them right.
 
 ### Changed
+- **A picture isn't called a scan:** a picture read by Claude vision is cited "from the
+  picture", and a file's note counts scanned pages and pictures apart.
+- **Published sites say what they left out** (prices, contact numbers), so you can ask
+  for it.
 - **The voice is GPT-Live 1.1** (was 1): it hears letters, numbers and mixed languages
   more accurately and keeps one accent, at the same price. `ALFRED_LIVE_MODEL=gpt-live-1`
   switches back.
@@ -145,6 +168,17 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   `cp skills/answering-from-documents/SKILL.md ~/.alfred/skills/skills/answering-from-documents/`
 
 ### Fixed
+- **Several PDFs at once no longer crash Alfred:** the library's two workers opened PDFs
+  with pdfium at the same time, which isn't thread-safe; a zip of PDFs could end the
+  process ("double free or corruption"). PDFs now take turns.
+- **A file's pictures are read once:** finishing a file could queue another file's
+  picture pass while the other worker was already on it, so Claude read them twice (and
+  counted them twice against the daily limit), and the two writing the same picture
+  could lose it ("Its pictures couldn't be read").
+- **Search gives whole passages:** it cut each one to 900 characters, so an answer near
+  the end of a passage (a name at the bottom of a page, the last columns of a row) was
+  never seen. A table is cut between rows, each piece with the table's header, so a row
+  is never read without what its columns are.
 - **"Always" never covers what is always asked:** to deleting on GitHub, throwing away
   changes or running a script from the web, "always" is a yes for that one action; the
   next one is asked again.

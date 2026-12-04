@@ -655,8 +655,10 @@ async def check_answer(library: Library, project: str, pages: Path | None, args:
     say = []
     if urls:
         say.append("Say which facts are from their files and which from the web.")
-    if any(library.scanned_at(c.get("document", ""), c.get("location", "")) for c in files):
-        say.append("Say 'from the scanned copy' where it is.")
+    seen = {library.seen_as(c.get("document", ""), c.get("location", "")) for c in files} - {""}
+    if seen:
+        said = " or ".join(f"'from the {how}'" for how in sorted(seen))
+        say.append(f"Say {said} where it is.")
     return result | ({"say": " ".join(say)} if say else {})
 
 

@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from alfred.library import normal
+from alfred.library import PDFIUM, normal
 
 AGENT = "Mozilla/5.0 (compatible; Alfred/1.2; +https://github.com/vincedevs/alfred)"
 
@@ -80,11 +80,12 @@ def page_text(body: bytes, kind: str) -> str:
     if kind == "application/pdf":
         import pypdfium2 as pdfium
 
-        pdf = pdfium.PdfDocument(body)
-        try:
-            return "\n".join(pdf[i].get_textpage().get_text_bounded() for i in range(len(pdf)))
-        finally:
-            pdf.close()
+        with PDFIUM:
+            pdf = pdfium.PdfDocument(body)
+            try:
+                return "\n".join(pdf[i].get_textpage().get_text_bounded() for i in range(len(pdf)))
+            finally:
+                pdf.close()
     from io import BytesIO
 
     from markitdown import MarkItDown, StreamInfo

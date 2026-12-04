@@ -16,7 +16,8 @@ The user's way, so don't ask about any of it:
 A published site is public: anyone can read it. From the user's files, put on it only
 what they asked for. No figures (revenue, prices, readings), contact details, people's
 names, addresses or internal codes unless they asked for them by name; when unsure, leave
-it out and say so. Your answer lists what the page shows, so they can check it.
+it out and say so. Your answer lists what the page shows and what you left out
+("no prices or contact numbers"), so they can check it or ask for more.
 
 ## Steps
 

@@ -24,10 +24,13 @@ import asyncio
 import base64
 import codecs
 import csv
+import datetime
 import difflib
+import functools
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import sqlite3
@@ -51,11 +54,15 @@ from alfred.memory import words_in
 
 PDF = {".pdf"}
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
-MARKDOWN = {".docx", ".pptx", ".xls", ".html", ".htm", ".epub", ".msg"}
+MARKDOWN = {".docx", ".pptx", ".html", ".htm", ".epub", ".msg"}
 ROWS = {".xlsx", ".xlsm", ".csv"}  # read row by row: any size
 SPREADSHEETS = ROWS | {".xls"}
 CONVERT = {".doc": "docx", ".rtf": "docx", ".odt": "docx", ".ppt": "pptx", ".odp": "pptx",
-           ".ods": "xlsx"}  # fmt: skip
+           ".ods": "xlsx", ".xls": "xlsx"}  # fmt: skip
+CALCULATE = {".xlsx", ".xlsm"}  # recalculated by LibreOffice when formulas have no saved results
+VOLATILE = re.compile(r"\b(TODAY|NOW|RAND|RANDBETWEEN|OFFSET|INDIRECT|CELL|INFO)\s*\(", re.I)
+LINKED = re.compile(r"\[[^\]]+\]")  # =[Budget.xlsx]Sheet1!A1, or [1]Sheet1!A1: another workbook
+FORMULA_SHOWN = 80  # characters of a formula shown beside its value
 TEXT = {".txt", ".md", ".markdown", ".json", ".xml", ".yaml", ".yml", ".log", ".tsv", ".ini"}
 DESCRIBE_AT_ONCE = 10  # files per Claude call: starting Claude takes longer than the writing
 OPENING = 2000  # characters of a file its description is written from
@@ -80,7 +87,9 @@ SEEN_AT_MOST = 20_000  # pictures remembered, so one repeated across files is re
 TOKENS_PER_SCAN = 2000  # roughly, for a page image and its text
 SCANNED_BELOW = 30  # characters: a page with less text than this is read as an image
 DRAWN_AT_LEAST = 8  # drawn shapes and lines on a page before it may be a diagram
-DRAWN_TEXT_BELOW = 2500  # characters: a page with more is text with rules and tables
+DRAWN_TEXT_BELOW = 2500  # characters: a page with more is text with rules and tables,
+DRAWN_LABELS_BELOW = 12_000  # unless its lines are short labels (a graph of boxes), up to this
+LABEL_AT_MOST = 30  # characters: a typical line of a diagram's labels, not of prose or a table
 DRAWN_AT_MOST = 2000  # drawn pieces: more is a pattern or a chart's points, and slow to check
 RULE_AT_MOST = 2.0  # points: a piece this thin is a line (a rule), not a box
 CHUNK, OVERLAP = 1500, 200  # characters
@@ -204,13 +213,14 @@ class Document:
 
     @property
     def converted(self) -> Path | None:
-        """Where LibreOffice's modern copy of an old Office file goes."""
-        to = CONVERT.get(self.suffix)
+        """Where LibreOffice's copy goes: an old Office file as a modern one, or a workbook
+        with its formulas calculated."""
+        to = CONVERT.get(self.suffix) or ("xlsx" if self.suffix in CALCULATE else None)
         return Path(self.path).with_name(f"{self.id}.converted.{to}") if to else None
 
     @property
     def readable(self) -> str:
-        """The file to open: the converted copy of an old Office file, else the file."""
+        """The file to open: LibreOffice's copy if there is one, else the file."""
         copy = self.converted
         return str(copy) if copy and copy.exists() else self.path
 
@@ -675,47 +685,53 @@ class Library:
             except TimeoutError:
                 await self._idle()
                 continue
-            self._queued.discard((doc_id, bool(later)))
-            doc = self.get(doc_id)
-            if later:
-                if doc and doc.later and doc.status == "ready":
-                    try:
-                        await self._read_later(doc)
-                    except VisionFailed as error:  # read again when the queue is idle
-                        logger.warning(f"Library: {doc.name}'s pictures wait: {error}")
-                    except Exception:  # its text stays searchable; only the pictures are lost
-                        logger.exception(f"Library: couldn't read the pictures in {doc.name}")
-                        self._set(doc.id, later=0, note="Its pictures couldn't be read.")
-                continue
-            if not doc or doc.status in ("ready", "asking", "failed"):
-                continue
-            started = time.monotonic()
             try:
-                finished = await self._process(doc)
-            except Unreadable as error:
-                self._set(doc.id, status="failed", note=str(error))
-                continue
-            except Exception as error:
-                if not self.get(doc.id):  # deleted while it was read
-                    self._clear(doc.id)
-                    continue
-                logger.exception(f"Library: couldn't read {doc.name}")
-                self._set(doc.id, status="failed", note=f"Couldn't read it: {error}")
-                continue
-            if not self.get(doc.id):  # deleted while it was read: no leftovers
+                await self._job(doc_id, bool(later))
+            finally:  # queued until it's done: never the same job on both workers at once
+                self._queued.discard((doc_id, bool(later)))
+
+    async def _job(self, doc_id: str, later: bool) -> None:
+        """One file's text, or (`later`) its pictures."""
+        doc = self.get(doc_id)
+        if later:
+            if doc and doc.later and doc.status == "ready":
+                try:
+                    await self._read_later(doc)
+                except VisionFailed as error:  # read again when the queue is idle
+                    logger.warning(f"Library: {doc.name}'s pictures wait: {error}")
+                except Exception:  # its text stays searchable; only the pictures are lost
+                    logger.exception(f"Library: couldn't read the pictures in {doc.name}")
+                    self._set(doc.id, later=0, note="Its pictures couldn't be read.")
+            return
+        if not doc or doc.status in ("ready", "asking", "failed"):
+            return
+        started = time.monotonic()
+        try:
+            finished = await self._process(doc)
+        except Unreadable as error:
+            self._set(doc.id, status="failed", note=str(error))
+            return
+        except Exception as error:
+            if not self.get(doc.id):  # deleted while it was read
                 self._clear(doc.id)
-                continue
-            if not finished:
-                continue  # waiting for a yes, or for tomorrow's scans
-            self._set(doc.id, status="ready")
-            logger.info(f"Library: {doc.name} ready in {time.monotonic() - started:.0f} s")
-            for listener in list(self.on_ready):
-                listener(self.get(doc.id))
-            if (self.get(doc.id) or doc).later:
-                self._enqueue(doc.id, later=True)
-            self._describe_soon()
-            if self._queue.empty():
-                await self._idle()
+                return
+            logger.exception(f"Library: couldn't read {doc.name}")
+            self._set(doc.id, status="failed", note=f"Couldn't read it: {error}")
+            return
+        if not self.get(doc.id):  # deleted while it was read: no leftovers
+            self._clear(doc.id)
+            return
+        if not finished:
+            return  # waiting for a yes, or for tomorrow's scans
+        self._set(doc.id, status="ready")
+        logger.info(f"Library: {doc.name} ready in {time.monotonic() - started:.0f} s")
+        for listener in list(self.on_ready):
+            listener(self.get(doc.id))
+        if (self.get(doc.id) or doc).later:
+            self._enqueue(doc.id, later=True)
+        self._describe_soon()
+        if self._queue.empty():
+            await self._idle()
 
     def _describe_soon(self) -> None:
         if (
@@ -774,10 +790,20 @@ class Library:
     async def _process(self, doc: Document) -> bool:
         """Read a document. False if it stopped to wait (a yes, or tomorrow's scans)."""
         path, suffix = Path(doc.path), doc.suffix
+        calculated = ""  # the day a copy's formulas were worked out
         if suffix in CONVERT:
             async with self._office:
                 await asyncio.to_thread(convert, path, doc.converted, self.root)
-            path, suffix = doc.converted, doc.converted.suffix
+            path, suffix, calculated = doc.converted, doc.converted.suffix, today()
+        elif suffix in CALCULATE and await asyncio.to_thread(unsaved_formulas, path):
+            try:  # a workbook made by a script: its totals were never worked out
+                async with self._office:
+                    await asyncio.to_thread(convert, path, doc.converted, self.root)
+                path, suffix, calculated = doc.converted, ".xlsx", today()
+                logger.info(f"Library: {doc.name}'s formulas worked out by LibreOffice")
+            except Unreadable as error:  # read as it is: formulas, for the agent to work out
+                logger.warning(f"Library: {doc.name}'s formulas weren't worked out: {error}")
+                doc.converted.unlink(missing_ok=True)
         elif suffix not in PDF | IMAGES | MARKDOWN | ROWS | TEXT:
             await asyncio.to_thread(must_be_text, path, suffix)
         if suffix in PDF:
@@ -819,7 +845,7 @@ class Library:
             markdown = await asyncio.to_thread(path.read_text, text_encoding(path), "replace")
             parts = sections(markdown, suffix)  # by its headings: "§ Installation"
         else:  # spreadsheets and text: read a batch at a time, whatever the size
-            batches = row_batches(path) if suffix in ROWS else line_batches(path)
+            batches = row_batches(path, calculated) if suffix in ROWS else line_batches(path)
             done = 0
             while (batch := await asyncio.to_thread(next, batches, None)) is not None:
                 await self._store(doc, done, batch)
@@ -970,11 +996,23 @@ class Library:
                 if out_of_scans:
                     self._set(doc.id, status="paused", note=paused_note())
                     return False
-        scanned = self._sql(
-            "SELECT count(*) FROM parts WHERE doc_id = ? AND scanned = 1", (doc.id,)
-        )[0][0]
-        if scanned:
-            self._set(doc.id, note=f"{scanned} scanned page(s) read by Claude vision")
+        seen = [
+            r[0]
+            for r in self._sql(
+                "SELECT location FROM parts WHERE doc_id = ? AND scanned = 1", (doc.id,)
+            )
+        ]
+        pictures = sum(map(is_picture, seen))
+        pages = len(seen) - pictures
+        if read := " and ".join(
+            amount
+            for amount in (
+                pages and f"{pages} scanned page(s)",
+                pictures and f"{pictures} picture(s)",
+            )
+            if amount
+        ):
+            self._set(doc.id, note=f"{read} read by Claude vision")
         return True
 
     def scans_left(self) -> int:
@@ -1134,9 +1172,7 @@ class Library:
         found = []
         for row in rows[:limit]:
             document_name, location = row["label"].split(" › ", 1)
-            found.append(
-                {"document": document_name, "location": location, "passage": row["text"][:900]}
-            )
+            found.append({"document": document_name, "location": location, "passage": row["text"]})
         return found
 
     async def _reranked(self, query: str, rows: list) -> list:
@@ -1364,9 +1400,13 @@ class Library:
             (time.time(), project, answer, json.dumps(citations)),
         )
 
-    def scanned_at(self, document: str, location: str) -> bool:
+    def seen_as(self, document: str, location: str) -> str:
+        """How a cited place was read by vision: "scanned copy", "picture", or "" (its text)."""
         doc = self.find(document)
-        return bool(doc and any(p["scanned"] for p in pick(self._parts(doc.id), location)))
+        seen = [p for p in pick(self._parts(doc.id), location) if p["scanned"]] if doc else []
+        if not seen:
+            return ""
+        return "picture" if all(is_picture(p["location"]) for p in seen) else "scanned copy"
 
     def _parts(self, doc_id: str) -> list[dict]:
         rows = self._sql("SELECT * FROM parts WHERE doc_id = ? ORDER BY ord", (doc_id,))
@@ -1467,6 +1507,22 @@ def voyage_reranker(api_key: str, model: str) -> Reranker:
     return rerank
 
 
+PDFIUM = threading.Lock()  # pdfium isn't thread-safe: two PDFs at once crash Python
+
+
+def one_pdf_at_a_time(work):
+    """For anything that opens a PDF with pdfium: the library's two workers read files at
+    the same time, each in its own thread."""
+
+    @functools.wraps(work)
+    def locked(*args, **kwargs):
+        with PDFIUM:
+            return work(*args, **kwargs)
+
+    return locked
+
+
+@one_pdf_at_a_time
 def pdf_survey(path: Path) -> tuple[int, int]:
     """(pages, how many of them are scans), without rendering anything."""
     import pypdfium2 as pdfium
@@ -1485,11 +1541,11 @@ def pdf_survey(path: Path) -> tuple[int, int]:
         pdf.close()
 
 
-def row_batches(path: Path, parts_at_once: int = 20):
+def row_batches(path: Path, calculated: str = "", parts_at_once: int = 20):
     """A spreadsheet, a few parts at a time: ROWS_PER_PART rows each, as a Markdown table
     with the sheet's header row repeated, so any part reads on its own."""
     batch: list[Part] = []
-    for part in row_parts(path):
+    for part in row_parts(path, calculated):
         batch.append(part)
         if len(batch) == parts_at_once:
             yield batch
@@ -1498,30 +1554,226 @@ def row_batches(path: Path, parts_at_once: int = 20):
         yield batch
 
 
-def row_parts(path: Path):
+def row_parts(path: Path, calculated: str = ""):
     if path.suffix.lower() == ".csv":
         with path.open(newline="", encoding=text_encoding(path), errors="replace") as file:
             yield from table_parts("", csv.reader(file))
         return
     from openpyxl import load_workbook
 
-    # Saved results, and the formulas: a file made by a script has no saved results, so a
-    # total would read as blank; its formula is shown instead, to work out.
     book = load_workbook(path, read_only=True, data_only=True)
     formulas = load_workbook(path, read_only=True)
     try:
         for sheet, written in zip(book.worksheets, formulas.worksheets, strict=True):
-            rows = zip_longest(
-                sheet.iter_rows(values_only=True), written.iter_rows(values_only=True)
-            )
-            merged = (
-                tuple(v if v is not None else f for v, f in zip_longest(a or (), b or ()))
-                for a, b in rows
-            )
-            yield from table_parts(f"sheet {sheet.title}", merged)
+            rows = zip_longest(sheet.iter_rows(), written.iter_rows(values_only=True))
+            yield from table_parts(f"sheet {sheet.title}", formula_runs(rows, calculated))
+        yield from chart_parts(path, book)
     finally:
         book.close()
         formulas.close()
+
+
+CELL = re.compile(r"(?<![\w$.])(\$?[A-Z]{1,3})(\$?)(\d+)(?![\w(])")  # B47, $D$5, A$2
+
+
+def formula_runs(rows, calculated: str = ""):
+    """Each row's cells as read. A formula cell is its result and its formula, so a figure
+    can be explained and a wrong formula noticed; a formula repeated down a column
+    (=K2+L2, =K3+L3, ...) is shown once, where the run starts, so thousands of copies
+    don't crowd out the figures. A result never saved (a file made by a script, and
+    LibreOffice couldn't work it out) reads as the formula alone, to work out."""
+    previous: dict[int, str] = {}  # each column's last formula, as a pattern
+    for number, (cells, written) in enumerate(rows, start=1):
+        row = []
+        for column, (cell, formula) in enumerate(zip_longest(cells or (), written or ())):
+            pattern = formula_pattern(formula, number) if isinstance(formula, str) else None
+            repeated = pattern is not None and previous.get(column) == pattern
+            previous[column] = pattern
+            row.append(cell_text(as_shown(cell), formula, calculated, shown=not repeated))
+        yield tuple(row)
+
+
+def formula_pattern(formula: str, row: int) -> str | None:
+    """A formula as its pattern down a column: =K47+L47 on row 47 and =K48+L48 on row 48
+    are both =K[0]+L[0]; absolute rows ($D$5) stay as they are."""
+    if not formula.startswith("="):
+        return None
+    return CELL.sub(lambda m: m[0] if m[2] else f"{m[1]}[{int(m[3]) - row}]", formula)
+
+
+def as_shown(cell):
+    """A cell's value as the spreadsheet shows it: 0.336 formatted 0.0% is 33.6%, 2727742.2
+    formatted #,##0.00 is 2,727,742.20, a date without a time is just the date."""
+    value = getattr(cell, "value", None)
+    form = str(getattr(cell, "number_format", "") or "")
+    if isinstance(value, datetime.datetime):
+        return value.date().isoformat() if value.time() == datetime.time() else value.isoformat(" ")
+    if isinstance(value, bool) or not isinstance(value, int | float) or form == "General":
+        return value
+    form = re.sub(r'"[^"]*"|\[[^\]]*\]', "", form.split(";")[0])  # no "₱" or [Red]
+    shape = re.search(r"[#0,]*0(?:\.(0+))?(%?)", form)
+    if not shape or "E" in form.upper():  # scientific, or no number in it: as it is
+        return value
+    places = len(shape[1] or "")
+    if shape[2]:
+        return f"{value * 100:,.{places}f}%"
+    return f"{value:,.{places}f}" if "," in shape[0] else f"{value:.{places}f}"
+
+
+CHARTML = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+SHEETML = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+RELATION = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+POINTS_SHOWN = 200  # categories in one chart's table; more is a long trend, cut short
+
+
+def chart_parts(path: Path, book) -> list[Part]:
+    """A workbook's charts ("sheet Sales, chart 1"), each as its kind, title and a table of
+    its series by category: from the cells it draws (`book`, as calculated), or from the
+    figures the chart saved when the cells can't be read."""
+    from xml.etree import ElementTree
+
+    parts = []
+    with zipfile.ZipFile(path) as package:
+        names = set(package.namelist())
+
+        def linked(source: str, kind: str) -> dict[str, str]:
+            """The files `source` links to, of a kind ("worksheet", "drawing", "chart")."""
+            folder, name = posixpath.split(source)
+            rels = f"{folder}/_rels/{name}.rels"
+            if rels not in names:
+                return {}
+            return {
+                r.get("Id"): (
+                    target[1:]
+                    if (target := r.get("Target", "")).startswith("/")
+                    else posixpath.normpath(posixpath.join(folder, target))
+                )
+                for r in ElementTree.fromstring(package.read(rels))
+                if r.get("Type", "").endswith(f"/{kind}")
+            }
+
+        if "xl/workbook.xml" not in names:
+            return []
+        sheets = linked("xl/workbook.xml", "worksheet")
+        for sheet in ElementTree.fromstring(package.read("xl/workbook.xml")).iter(
+            f"{SHEETML}sheet"
+        ):
+            where = sheets.get(sheet.get(RELATION), "")
+            charts = [
+                c for d in linked(where, "drawing").values() for c in linked(d, "chart").values()
+            ]
+            for number, chart in enumerate((c for c in charts if c in names), start=1):
+                location = f"sheet {sheet.get('name')}, chart {number}"
+                try:
+                    text = chart_table(ElementTree.fromstring(package.read(chart)), book)
+                except Exception:  # a chart drawn some way this doesn't follow
+                    text = "[a chart that couldn't be read]"
+                parts.append(Part(location, text))
+    return parts
+
+
+def chart_table(chart, book) -> str:
+    def figures(at) -> list:
+        """A reference's cells as shown ("'Sales'!$B$2:$B$9"), or the figures saved with it."""
+        if at is None:
+            return []
+        if (ref := at.find(f".//{CHARTML}f")) is not None and "!" in (ref.text or ""):
+            name, cells = ref.text.rsplit("!", 1)
+            name = name.strip("'").replace("''", "'")
+            if name in book.sheetnames:
+                from openpyxl.utils.cell import range_boundaries
+
+                left, top, right, bottom = range_boundaries(cells.replace("$", ""))
+                rows = book[name].iter_rows(
+                    min_row=top, max_row=bottom, min_col=left, max_col=right
+                )
+                return [as_shown(cell) for row in rows for cell in row]
+        return [p.findtext(f"{CHARTML}v") for p in at.iter(f"{CHARTML}pt")]
+
+    title = (
+        " ".join(
+            t.text or ""
+            for t in chart.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}t")
+        )
+        if chart.find(f"{CHARTML}chart/{CHARTML}title") is not None
+        else ""
+    )
+    plots = [
+        p for p in chart.iterfind(f"{CHARTML}chart/{CHARTML}plotArea/*") if p.tag.endswith("Chart")
+    ]
+    kinds, series = [], []
+    for plot in plots:
+        kind = plot.tag.removeprefix(CHARTML).removesuffix("Chart")
+        bars = plot.find(f"{CHARTML}barDir")
+        kinds.append(
+            "column" if kind == "bar" and bars is not None and bars.get("val") == "col" else kind
+        )
+        for one in plot.iterfind(f"{CHARTML}ser"):
+            name = figures(one.find(f"{CHARTML}tx")) or [one.findtext(f"{CHARTML}tx/{CHARTML}v")]
+            categories = figures(one.find(f"{CHARTML}cat")) or figures(one.find(f"{CHARTML}xVal"))
+            values = figures(one.find(f"{CHARTML}val")) or figures(one.find(f"{CHARTML}yVal"))
+            series.append((str(name[0] or f"Series {len(series) + 1}"), categories, values))
+    longest = max((len(v) for _, _, v in series), default=0)
+    categories = next((c for _, c, _ in series if c), list(range(1, longest + 1)))
+    rows = [["Category", *(name for name, _, _ in series)]] + [
+        [category, *(v[i] if i < len(v) else "" for _, _, v in series)]
+        for i, category in enumerate(categories[:POINTS_SHOWN])
+    ]
+    more = (
+        f"\n\n({len(categories) - POINTS_SHOWN} more not shown)"
+        if len(categories) > POINTS_SHOWN
+        else ""
+    )
+    heading = f"### {' and '.join(dict.fromkeys(kinds)).capitalize() or 'A'} chart"
+    return f"{heading}{f': {title}' if title else ''}\n\n{markdown_table(rows)}{more}"
+
+
+def cell_text(value, written, calculated: str = "", shown: bool = True):
+    """A cell as read: its value; a formula's result with the formula beside it (unless
+    `shown` is False), marked when it depends on the day or on another workbook; the
+    formula alone if no result."""
+    if not (isinstance(written, str) and written.startswith("=")):
+        return value if value is not None else written
+    formula = written if len(written) <= FORMULA_SHOWN else written[:FORMULA_SHOWN] + "…"
+    if value is None:
+        return formula
+    if not shown:
+        return value
+    notes = [formula]
+    if VOLATILE.search(written):
+        notes.append(f"calculated {calculated}" if calculated else "as last saved")
+    if LINKED.search(written):
+        notes.append("links to another workbook")
+    return f"{value} ({'; '.join(notes)})"
+
+
+def unsaved_formulas(path: Path) -> bool:
+    """A workbook with a formula whose result was never saved (made by a script, not by
+    Excel or LibreOffice): read from the sheets' XML, stopping at the first one."""
+    missing = re.compile(rb"</f>\s*</c>|<f[^>]*/>\s*</c>|<f[^>]*>[^<]*</f>\s*<v\s*/>|<v></v>")
+    try:
+        with zipfile.ZipFile(path) as book:
+            for name in book.namelist():
+                if not re.fullmatch(r"xl/worksheets/sheet\d+\.xml", name):
+                    continue
+                with book.open(name) as sheet:
+                    tail = b""
+                    while chunk := sheet.read(1 << 20):
+                        if missing.search(tail + chunk):
+                            return True
+                        tail = chunk[-200:]
+    except (zipfile.BadZipFile, OSError):
+        return False  # read as it is; the reader says what's wrong with it
+    return False
+
+
+def is_picture(location: str) -> bool:
+    """A picture in a page, slide or document ("page 3, picture", "slide 4, picture 2")."""
+    return "picture" in location
+
+
+def today() -> str:
+    return time.strftime("%Y-%m-%d")
 
 
 def table_parts(sheet: str, rows):
@@ -1531,24 +1783,26 @@ def table_parts(sheet: str, rows):
         )
         return "| " + " | ".join(cells) + " |"
 
-    header, body, first = None, [], 2
+    # Each row with its number in the sheet ("| 347 | ..."), to find and cite it by
+    header, body, first, last = None, [], 2, 1
     for number, values in enumerate(rows, start=1):
         if header is None:
-            header = line(values)
+            header = line(("Row", *values))
             continue
         if not any(v not in (None, "") for v in values):
             continue
-        body.append(line(values))
+        body.append(line((number, *values)))
+        last = number
         if len(body) == ROWS_PER_PART:
             yield table_part(sheet, header, body, first, number)
             body, first = [], number + 1
     if header is not None and (body or first == 2):
-        yield table_part(sheet, header, body, first, first + len(body) - 1)
+        yield table_part(sheet, header, body, first, last)
 
 
 def table_part(sheet: str, header: str, body: list[str], first: int, last: int) -> Part:
     where = f"rows {first}-{max(first, last)}"
-    rule = "|" + " --- |" * max(header.count("|") - 1, 1)
+    rule = "|" + "---|" * max(header.count("|") - 1, 1)
     return Part(f"{sheet}, {where}" if sheet else where, "\n".join([header, rule, *body]))
 
 
@@ -1600,6 +1854,7 @@ def libreoffice() -> str | None:
 SLIDES_AS_PDF = 'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}'
 
 
+@one_pdf_at_a_time
 def slide_pictures(
     pdf: Path, numbers: list[int], media: Path, first: int
 ) -> list[tuple[int, Path]]:
@@ -1934,6 +2189,7 @@ def junk(name: str) -> bool:
     )
 
 
+@one_pdf_at_a_time
 def page_count(path: Path) -> int:
     import pypdfium2 as pdfium
 
@@ -1944,6 +2200,7 @@ def page_count(path: Path) -> int:
         pdf.close()
 
 
+@one_pdf_at_a_time
 def pdf_pages(path: Path, start: int, count: int, folder: Path) -> list[tuple[str, Path | None]]:
     """(text, None) for each page with text; ("", image) for a page that needs reading
     as an image (a scan); (text, image) for a page of text with a large picture or drawing
@@ -1969,11 +2226,7 @@ def pdf_pages(path: Path, start: int, count: int, folder: Path) -> list[tuple[st
             )
             text = text if len(text) >= SCANNED_BELOW else ""
             image = None
-            if (
-                pictured
-                or not text
-                or (len(text) < DRAWN_TEXT_BELOW and drawn(page, width, height))
-            ):
+            if pictured or not text or (diagram_text(text) and drawn(page, width, height)):
                 scale = min(200 / 72, (CLAUDE_PIXELS / (width * height)) ** 0.5)
                 image = save_picture(page.render(scale=scale).to_pil(), folder / f"page-{i + 1}")
             pages.append((text, image))
@@ -1981,6 +2234,15 @@ def pdf_pages(path: Path, start: int, count: int, folder: Path) -> list[tuple[st
     finally:
         pdf.close()
     return pages
+
+
+def diagram_text(text: str) -> bool:
+    """Text a diagram may carry: little of it, or many short labels (a graph of boxes);
+    not a page of prose or a wide table, whose lines run long."""
+    if len(text) < DRAWN_TEXT_BELOW:
+        return True
+    lines = sorted(len(line.strip()) for line in text.splitlines() if line.strip())
+    return len(text) < DRAWN_LABELS_BELOW and lines[len(lines) // 2] <= LABEL_AT_MOST
 
 
 def drawn(page, width: float, height: float) -> bool:
@@ -2097,8 +2359,36 @@ def unique(parts: list[Part]) -> list[Part]:
     return parts
 
 
+TABLE_RULE = re.compile(r"^\|(?: *:?-{3,}:? *\|)+$", re.M)  # | --- | --- |
+
+
 def chunks(text: str) -> list[str]:
-    return windows(text, CHUNK, OVERLAP)
+    """Pieces of about CHUNK characters to search. A Markdown table is cut between rows,
+    each piece starting with the table's header (on top of its CHUNK characters of rows),
+    so a row is never read without what its columns are."""
+    if not TABLE_RULE.search(text):
+        return windows(text, CHUNK, OVERLAP)
+    lines = text.split("\n")
+    pieces, piece, size, header = [], [], 0, []
+    for number, line in enumerate(lines):
+        if number and TABLE_RULE.fullmatch(line) and lines[number - 1].startswith("|"):
+            # a table starts: its header goes on top of each piece (unless it's huge)
+            header = [lines[number - 1], line] if len(lines[number - 1]) <= CHUNK else []
+            size -= len(lines[number - 1]) + 1 if header and piece[-1:] == header[:1] else 0
+            piece.append(line)
+            continue
+        if not line.startswith("|"):
+            header = []  # the table ended
+        if piece and size + len(line) + 1 > CHUNK:
+            pieces.append("\n".join(piece))
+            piece, size = header[:], 0
+        if len(line) > CHUNK:  # one long line: cut like any text
+            pieces += windows(line, CHUNK, OVERLAP)
+            continue
+        piece.append(line)
+        size += len(line) + 1
+    pieces.append("\n".join(piece))
+    return [p for p in pieces if p.strip()]
 
 
 def windows(text: str, size: int, overlap: int) -> list[str]:
@@ -2174,7 +2464,10 @@ def answer_page(answer: str, citations: list[dict], library: Library, title: str
         location = str(c.get("location", ""))
         page = re.search(r"\d+", location) if doc and doc.suffix in PDF else None
         href = f"/library/files/{doc.id}" + (f"#page={page.group()}" if page else "") if doc else ""
-        scanned = " (scanned copy)" if library.scanned_at(c.get("document", ""), location) else ""
+        seen = library.seen_as(str(c.get("document", "")), location)
+        scanned = {"scanned copy": " (scanned copy)", "picture": " (read from the picture)"}.get(
+            seen, ""
+        )
         source = (
             f"<a href='{escape(href)}'>{escape(doc.name if doc else '?')}, {escape(location)}</a>"
         )

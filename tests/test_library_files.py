@@ -5,6 +5,7 @@ import asyncio
 import io
 import os
 import subprocess
+import time
 import zipfile
 from pathlib import Path
 
@@ -77,13 +78,7 @@ def test_a_zip_bomb_or_a_broken_zip_is_refused(run, monkeypatch):  # noqa: F811
     run(body)
 
 
-def test_windows_text_and_formulas_read_right(run):  # noqa: F811
-    book = Workbook()  # made by a script: no saved results
-    for row in [("Month", "Amount"), ("Jan", 100), ("Total", "=SUM(B2:B2)")]:
-        book.active.append(row)
-    sheet = io.BytesIO()
-    book.save(sheet)
-
+def test_windows_text_reads_right(run):  # noqa: F811
     async def body(library):
         csv = await ready(library, "staff.csv", "Name,Town\nJuan,Peñafrancia\n".encode("cp1252"))
         assert library.check([{"document": "staff.csv", "location": "rows 2-2",
@@ -92,9 +87,232 @@ def test_windows_text_and_formulas_read_right(run):  # noqa: F811
         assert "| ID | Amount |" in library.read(bom.id, "rows 2-2")["text"]
         utf16 = await ready(library, "notes.txt", "Cañon office\n".encode("utf-16"))
         assert "Cañon" in library.read(utf16.id, "lines 1-1")["text"]
-        xlsx = await ready(library, "sales.xlsx", sheet.getvalue())
-        assert "| Total | =SUM(B2:B2) |" in library.read(xlsx.id, "rows 2-3")["text"]
         assert csv.status == "ready"
+
+    run(body)
+
+
+def script_made_workbook() -> bytes:
+    """A workbook as Python scripts write them: formulas with no saved results."""
+    book = Workbook()
+    for row in [("Month", "Amount"), ("Jan", 100), ("Feb", 50), ("Total", "=SUM(B2:B3)"),
+                ("Share", "=B2/B4"), ("Broken", "=B2/0"), ("As of", "=TODAY()")]:  # fmt: skip
+        book.active.append(row)
+    other = book.create_sheet("Summary")
+    other.append(["Grand total", "=Sheet!B4*2"])
+    data = io.BytesIO()
+    book.save(data)
+    return data.getvalue()
+
+
+async def calculated(library, name: str, data: bytes):
+    doc, _ = library.add(name, data)
+    for _ in range(600):  # LibreOffice's first start takes a few seconds
+        doc = library.get(doc.id)
+        if doc.status in ("ready", "failed"):
+            return doc
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"{name} never finished")
+
+
+def test_formulas_without_saved_results_are_noticed(tmp_path):
+    from alfred.library import unsaved_formulas
+
+    made = tmp_path / "made.xlsx"
+    made.write_bytes(script_made_workbook())
+    assert unsaved_formulas(made)
+    plain = Workbook()
+    plain.active.append(["no", "formulas"])
+    plain.save(tmp_path / "plain.xlsx")
+    assert not unsaved_formulas(tmp_path / "plain.xlsx")
+    (tmp_path / "broken.xlsx").write_bytes(b"not a zip")
+    assert not unsaved_formulas(tmp_path / "broken.xlsx")
+
+
+def test_a_cell_reads_as_its_result_with_the_formula_beside_it():
+    from alfred.library import cell_text
+
+    assert cell_text(150, "=SUM(B2:B3)") == "150 (=SUM(B2:B3))"
+    assert cell_text(None, "=SUM(B2:B3)") == "=SUM(B2:B3)"  # no result: the formula to work out
+    assert cell_text("#DIV/0!", "=B2/0") == "#DIV/0! (=B2/0)"  # an error is an answer too
+    assert cell_text(46360, "=TODAY()", "2026-12-04") == "46360 (=TODAY(); calculated 2026-12-04)"
+    assert cell_text(46360, "=TODAY()") == "46360 (=TODAY(); as last saved)"
+    assert "links to another workbook" in cell_text(5, "=[Budget.xlsx]Sheet1!A1")
+    assert cell_text("Jan", "Jan") == "Jan" and cell_text(7, 7) == 7
+    assert len(cell_text(1, "=" + "A1+" * 50 + "1")) < 100  # a long formula is shortened
+
+
+def test_a_formula_repeated_down_a_column_is_shown_once(tmp_path):
+    from types import SimpleNamespace
+
+    from alfred.library import formula_runs
+
+    def cells(*values):  # as openpyxl gives them
+        return tuple(SimpleNamespace(value=v, number_format="General") for v in values)
+
+    rows = [
+        (cells(1, 2, None), ("=A1+B1", "=$C$9*2", "=Z1")),
+        (cells(3, 4, None), ("=A2+B2", "=$C$9*2", "=Z2")),
+        (cells(5, 6, 7), ("=A3+B3", "=$C$9*3", 7)),  # a new formula, and a value typed in
+        (cells(9, 8, 1), ("=A4+B4", "=$C$9*3", "=Z4")),
+    ]
+    assert list(formula_runs(rows)) == [
+        ("1 (=A1+B1)", "2 (=$C$9*2)", "=Z1"),
+        (3, 4, "=Z2"),  # the same formulas a row down: just the figures
+        (5, "6 (=$C$9*3)", 7),  # a changed formula is shown again
+        (9, 8, "1 (=Z4)"),  # after a typed value, the formula is shown again
+    ]
+
+
+def test_pdfs_read_at_the_same_time_take_turns_with_pdfium(run):  # noqa: F811
+    import threading
+
+    from alfred.library import one_pdf_at_a_time
+
+    at_once, most = [0], [0]
+    count = threading.Lock()
+
+    @one_pdf_at_a_time
+    def reading():
+        with count:
+            at_once[0] += 1
+            most[0] = max(most[0], at_once[0])
+        time.sleep(0.02)
+        with count:
+            at_once[0] -= 1
+
+    threads = [threading.Thread(target=reading) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert most[0] == 1  # pdfium isn't thread-safe: two at once crash Python
+
+    async def body(library):  # a zip of PDFs, read by both workers
+        from test_library import pdf_bytes
+
+        files = {f"report {n}.pdf": pdf_bytes(Path(library.root), [f"Report {n}"] * 3)
+                 for n in range(4)}  # fmt: skip
+        library.add("reports.zip", zipped(files))
+        assert [d.status for d in await settled(library)] == ["ready"] * 4
+
+    run(body)
+
+
+def test_a_cell_reads_as_the_spreadsheet_shows_it():
+    import datetime
+
+    from alfred.library import as_shown
+
+    sheet = Workbook().active
+
+    def shown(value, form="General"):
+        sheet["A1"] = value
+        sheet["A1"].number_format = form
+        return as_shown(sheet["A1"])
+
+    assert shown(0.336, "0.0%") == "33.6%"
+    assert shown(2727742.2251, "#,##0.00") == "2,727,742.23"
+    assert shown(2727742.2251, '"₱"#,##0.00;[Red]-"₱"#,##0.00') == "2,727,742.23"
+    assert shown(1555, "#,##0") == "1,555" and shown(3.14159, "0.00") == "3.14"
+    assert shown(2727742.2251) == 2727742.2251  # General: as it is
+    assert shown(12345.678, "0.00E+00") == 12345.678 and shown("SKU-1", "0.00") == "SKU-1"
+    assert shown(datetime.datetime(2026, 12, 4), "yyyy-mm-dd") == "2026-12-04"
+    assert shown(datetime.datetime(2026, 12, 4, 9, 30), "yyyy-mm-dd h:mm") == "2026-12-04 09:30:00"
+
+
+def test_a_chart_in_a_workbook_reads_as_its_figures(tmp_path):
+    from openpyxl.chart import BarChart, LineChart, Reference
+
+    from alfred.library import row_parts
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Sales Analysis"
+    for row in [("Category", "Revenue"), ("Bakery", 0.25), ("Snacks", 0.75)]:
+        sheet.append(row)
+    for cell in ("B2", "B3"):
+        sheet[cell].number_format = "0%"
+    bar = BarChart()
+    bar.type, bar.title = "col", "Revenue by Category"
+    bar.add_data(Reference(sheet, min_col=2, min_row=1, max_row=3), titles_from_data=True)
+    bar.set_categories(Reference(sheet, min_col=1, min_row=2, max_row=3))
+    sheet.add_chart(bar, "D2")
+    line = LineChart()  # no title, no categories: numbered
+    line.add_data(Reference(sheet, min_col=2, min_row=2, max_row=3))
+    book.create_sheet("Notes").add_chart(line, "A1")
+    book.save(path := tmp_path / "sales.xlsx")
+    charts = [p for p in row_parts(path) if "chart" in p.location]
+    assert [p.location for p in charts] == ["sheet Sales Analysis, chart 1", "sheet Notes, chart 1"]
+    assert charts[0].text.startswith("### Column chart: Revenue by Category")
+    assert "| Bakery | 25% |" in charts[0].text and "| Snacks | 75% |" in charts[0].text
+    assert charts[1].text.startswith("### Line chart\n") and "| 2 | 75% |" in charts[1].text
+
+
+def test_a_page_of_text_is_not_a_diagram_but_a_page_of_labels_is():
+    from alfred.library import diagram_text
+
+    assert diagram_text("Figure 1. Sales by quarter")  # a little text: could be a drawing
+    prose = "The committee reviewed the proposal and agreed to fund it next year. " * 60
+    assert not diagram_text(prose)  # a page of text with rules or a table
+    labels = "\n".join(f"CS {100 + n}\nData Structures" for n in range(150))
+    assert len(labels) > 2500 and diagram_text(labels)  # a flowchart's boxes
+    assert not diagram_text("\n".join(["Data Structures"] * 1000))  # too much to be one
+
+
+@pytest.mark.skipif(not library_module.libreoffice(), reason="LibreOffice isn't installed")
+def test_a_script_made_workbook_is_worked_out_by_libreoffice(run, tmp_path):  # noqa: F811
+    async def body(library):
+        doc = await calculated(library, "sales.xlsx", script_made_workbook())
+        assert doc.status == "ready" and doc.readable.endswith(".converted.xlsx")
+        rows = library.read(doc.id, "sheet Sheet, rows 2-7")["text"]
+        assert "| Total | 150 (=SUM(B2:B3)) |" in rows
+        assert "| Share | 0.6666" in rows and "(=B2/B4) |" in rows
+        assert "#DIV/0! (=B2/0)" in rows and "calculated " in rows  # error kept; TODAY dated
+        assert (
+            "| Grand total | 300 (=Sheet!B4*2) |"
+            in library.read(doc.id, "sheet Summary, rows 2-2")["text"]
+        )
+        assert library.check([{"document": "sales.xlsx", "location": "sheet Sheet, rows 2-7",
+                               "quote": "Total | 150"}]) == [None]  # fmt: skip
+        library.delete(doc.id)
+        assert not Path(doc.readable).exists()
+
+    run(body)
+
+
+@pytest.mark.skipif(not library_module.libreoffice(), reason="LibreOffice isn't installed")
+def test_a_workbook_with_saved_results_and_an_old_xls_are_read_as_they_are(run, tmp_path):  # noqa: F811
+    made = tmp_path / "made.xlsx"
+    made.write_bytes(script_made_workbook())
+    for kind in ("xlsx", "xls"):  # saved by a spreadsheet program: results included
+        out = tmp_path / kind
+        profile = f"-env:UserInstallation={(tmp_path / 'lo').as_uri()}"
+        office = ["soffice", "--headless", profile, "--convert-to", kind, "--outdir", out, made]
+        subprocess.run(office, capture_output=True, timeout=180, check=True)
+
+    async def body(library):
+        saved = await calculated(
+            library, "saved.xlsx", (tmp_path / "xlsx" / "made.xlsx").read_bytes()
+        )
+        assert saved.readable == saved.path  # nothing to work out: no copy
+        assert "150 (=SUM(B2:B3))" in library.read(saved.id, "sheet Sheet, rows 2-7")["text"]
+        old = await calculated(library, "old.xls", (tmp_path / "xls" / "made.xls").read_bytes())
+        assert (
+            old.status == "ready"
+            and "150 (=SUM(B2:B3))" in library.read(old.id, "sheet Sheet, rows 2-7")["text"]
+        )
+
+    run(body)
+
+
+def test_without_libreoffice_formulas_are_left_to_work_out(run, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(library_module, "libreoffice", lambda: None)
+
+    async def body(library):
+        doc = await calculated(library, "sales.xlsx", script_made_workbook())
+        assert doc.status == "ready" and doc.readable == doc.path  # still added
+        assert "| Total | =SUM(B2:B3) |" in library.read(doc.id, "sheet Sheet, rows 2-7")["text"]
 
     run(body)
 
@@ -256,6 +474,9 @@ def test_pictures_in_groups_pdfs_word_charts_and_odd_images(tmp_path):
         report = await ready(library, "report.pdf", bytes(pdf.output()))
         locations = [p["location"] for p in library._parts(report.id)]
         assert locations == ["page 1", "page 1, picture"] and len(seen) == 2
+        assert report.note == "1 picture(s) read by Claude vision"  # a picture, not a scan
+        assert library.seen_as("report.pdf", "page 1, picture") == "picture"
+        assert library.seen_as("report.pdf", "page 1") == ""
         image = await ready(library, "scan.tiff", tiff.getvalue())
         assert image.status == "ready" and seen[-1] == (
             ".jpg",
@@ -341,6 +562,27 @@ def deck_with_picture(tmp_path, title: str) -> bytes:
     out = io.BytesIO()
     deck.save(out)
     return out.getvalue()
+
+
+def test_a_files_pictures_are_read_once_though_both_workers_are_free(tmp_path):
+    sent = []
+
+    async def vision(images):
+        sent.extend(images)
+        await asyncio.sleep(0.2)  # Claude takes a while: the other worker is free meanwhile
+        return ["[chart]" for _ in images]
+
+    async def main():
+        library = make(tmp_path)  # with meaning search, so finishing a file pauses to embed
+        library._vision = vision
+        library.start()
+        for n in range(3):
+            doc = await ready(library, f"deck {n}.pptx", deck_with_picture(tmp_path, f"Deck {n}"))
+            assert library.get(doc.id).note != "Its pictures couldn't be read."
+        assert len(sent) == 3  # each picture once: never one file's pictures on both workers
+        await library.stop()
+
+    asyncio.run(main())
 
 
 def test_every_files_text_comes_before_any_pictures(tmp_path):

@@ -460,10 +460,11 @@ def test_spreadsheets_are_read_row_by_row(run, tmp_path):
             "sheet Notes, rows 2-2",
         ]  # fmt: skip
         second = library.read("book", "sheet Sales, rows 502-1001")["text"]
-        assert second.splitlines()[1].startswith("| month | sales |")  # the header, again
-        assert "| m500 | 500 |" in second
-        whole = library.read("book", "sheet Sales")["text"]  # every part of the sheet
-        assert "| m0 | 0 |" in whole and "| m1199 | 1199 |" in whole
+        assert second.splitlines()[1].startswith("| Row | month | sales |")  # the header, again
+        assert "| 502 | m500 | 500 |" in second  # each row with its number in the sheet
+        whole = library.read("book", "sheet Sales")  # every part of the sheet, as fits
+        assert "| 2 | m0 | 0 |" in whole["text"] and "| 1001 | m999 | 999 |" in whole["text"]
+        assert whole["more"] == "continues at sheet Sales, rows 1002-1201"
         rows.to_csv(tmp_path / "s.csv", index=False)
         csv_doc = await ready(library, "sales.csv", (tmp_path / "s.csv").read_bytes())
         assert library._parts(csv_doc.id)[0]["location"] == "rows 2-501"

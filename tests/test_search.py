@@ -185,3 +185,35 @@ def test_big_files_of_records_are_searched_by_keyword_and_rank_behind_documents(
             await library.stop()
 
     asyncio.run(main())
+
+
+def test_a_table_is_cut_between_rows_each_piece_with_its_header():
+    from alfred.library import CHUNK, chunks
+
+    header = "| Row | SKU | Product | Unit Price | Unit Cost |\n| --- | --- | --- | --- | --- |"
+    rows = [f"| {n} | SKU-{n:04d} | Product {n} | {n}.50 | {n}.25 |" for n in range(2, 400)]
+    text = "# Inventory\n\nEvery product, by SKU.\n\n" + "\n".join([header, *rows])
+    pieces = chunks(text)
+    assert len(pieces) > 5 and all(len(p) <= CHUNK + len(header) + 1 for p in pieces)
+    for piece in pieces[1:]:  # a row is never read without what its columns mean
+        assert piece.startswith(header)
+    kept = [
+        line for p in pieces for line in p.splitlines() if line.startswith("| ") and "SKU-" in line
+    ]
+    assert kept == rows  # every row whole, once
+    wide = "| " + " | ".join(f"column {n}" for n in range(300)) + " |"  # too wide to repeat
+    rule = "|" + "---|" * 300
+    table = "\n".join([wide, rule, *("| " + " | ".join(["1"] * 300) + " |" for _ in range(30))])
+    assert sum(len(p) for p in chunks(table)) < len(table) * 1.5
+    prose = "The committee met on Tuesday. " * 200
+    assert chunks(prose) == library_module.windows(prose, CHUNK, library_module.OVERLAP)
+
+
+def test_search_gives_the_whole_passage(tmp_path):
+    async def body(library):
+        text = ("Filler about the harbour. " * 50) + "The CIO is Mr. Leo M. Park."
+        await ready(library, "org.txt", text.encode())
+        (hit,) = await library.search("who is the CIO")
+        assert "Leo M. Park" in hit["passage"]  # the end of the passage, not cut off
+
+    with_library(tmp_path, body)
