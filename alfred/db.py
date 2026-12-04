@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     result      TEXT,                       -- the answer, or what went wrong
     created_at  REAL    NOT NULL,
     finished_at REAL,
-    told_user   INTEGER NOT NULL DEFAULT 0  -- 1 once Alfred has said the result
+    told_user   INTEGER NOT NULL DEFAULT 0, -- 1 once Alfred has said the result
+    model       TEXT    NOT NULL DEFAULT '' -- the Claude model doing it ('': the default)
 );
 CREATE TABLE IF NOT EXISTS sessions (
     project     TEXT    PRIMARY KEY,        -- one lasting agent session per project
@@ -71,6 +72,7 @@ class Task:
     created_at: float
     finished_at: float | None
     told_user: bool
+    model: str = ""
 
 
 @dataclass
@@ -112,6 +114,9 @@ class Database:
         self._conn = sqlite3.connect(path)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(tasks)")}
+        if "model" not in columns:  # made before tasks had a model: add it, keep everything
+            self._conn.execute("ALTER TABLE tasks ADD COLUMN model TEXT NOT NULL DEFAULT ''")
         self._conn.execute(f"PRAGMA user_version = {VERSION}")
         self._conn.commit()
 
@@ -125,10 +130,11 @@ class Database:
 
     # Tasks and sessions
 
-    def add_task(self, project: str, request: str) -> int:
+    def add_task(self, project: str, request: str, model: str = "") -> int:
         return self._write(
-            "INSERT INTO tasks (project, request, status, created_at) VALUES (?, ?, 'running', ?)",
-            (project, request, time.time()),
+            "INSERT INTO tasks (project, request, status, created_at, model) "
+            "VALUES (?, ?, 'running', ?, ?)",
+            (project, request, time.time(), model),
         )
 
     def finish_task(self, task_id: int, status: str, result: str) -> None:
@@ -147,6 +153,12 @@ class Database:
     def recent_tasks(self, limit: int = 3) -> list[Task]:
         rows = self._conn.execute("SELECT * FROM tasks ORDER BY id DESC LIMIT ?", (limit,))
         return [_task(row) for row in rows]
+
+    def last_task(self, project: str) -> Task | None:
+        row = self._one(
+            "SELECT * FROM tasks WHERE project = ? ORDER BY id DESC LIMIT 1", (project,)
+        )
+        return _task(row) if row else None
 
     def running_tasks(self) -> list[Task]:
         rows = self._conn.execute("SELECT * FROM tasks WHERE status = 'running' ORDER BY id")

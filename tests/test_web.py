@@ -154,3 +154,10 @@ def test_only_someone_with_the_access_code_gets_in(tmp_path):
         assert f"?code={code}" in web.address_text()
     finally:
         web.stop()
+
+
+def test_any_code_text_is_just_wrong():
+    from alfred.web import same
+
+    assert same("abc123", "abc123") and not same("abc124", "abc123")
+    assert not same("café", "abc123")  # used to raise

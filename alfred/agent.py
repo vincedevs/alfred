@@ -130,9 +130,15 @@ class Agent:
     def busy(self) -> bool:
         return bool(self._tasks)
 
-    def start(self, request: str, project: str) -> int:
-        task_id = self._db.add_task(project, request)
-        logger.info(f"Task {task_id} started in {project}: {request}")
+    def model_for(self, hard: bool) -> str:
+        return self._config.hard_agent_model if hard else self._config.agent_model
+
+    def start(self, request: str, project: str, hard: bool = False) -> int:
+        """hard: Sonnet (ALFRED_HARD_AGENT_MODEL) instead of Haiku, for big builds,
+        analysis and retries. The task keeps its model, after a restart too."""
+        model = self.model_for(hard)
+        task_id = self._db.add_task(project, request, model)
+        logger.info(f"Task {task_id} started in {project} with {model}: {request}")
         self._launch(task_id, project, request, resuming=False)
         return task_id
 
@@ -178,7 +184,8 @@ class Agent:
         self._tasks[task_id] = asyncio.create_task(
             self._run(task_id, project, request, resuming), name=f"task-{task_id}"
         )
-        display.task_started(task_id, project, request)
+        task = self._db.get_task(task_id)
+        display.task_started(task_id, project, request, task.model if task else "")
 
     async def _run(self, task_id: int, project: str, request: str, resuming: bool) -> None:
         lock = self._project_locks.setdefault(project, asyncio.Lock())
@@ -253,6 +260,8 @@ class Agent:
     ) -> ClaudeAgentOptions:
         config, folder = self._config, self.projects.path(project)
         answer = answer if answer is not None else {"read_files": False, "checked": False}
+        task = self._db.get_task(task_id)
+        model = (task.model if task else "") or config.agent_model
         guard = HookMatcher(
             hooks=[self._guard.hook_for(task_id, folder)],
             timeout=QUESTION_TIMEOUT + 60,
@@ -269,7 +278,7 @@ class Agent:
             + self.projects.instructions(project)
         )
         return ClaudeAgentOptions(
-            model=config.agent_model,
+            model=model,
             system_prompt=prompt,
             tools=TOOLS if sandbox_installed() else [t for t in TOOLS if t != "Bash"],
             skills="all",
@@ -666,6 +675,8 @@ def secret_reads(data_dir: Path) -> list[str]:
     return [
         f"Read(/{PROJECT_ROOT}/**)",  # Alfred's own code and .env
         f"Read(/{data_dir / 'alfred.db'})",
+        f"Read(/{data_dir}/*-login.json)",  # Google and Spotify sign-ins
+        f"Read(/{data_dir / 'web-code'})",  # the apps page's access code
         *(f"Read(~/{folder}/**)" for folder in secrets),
     ]
 

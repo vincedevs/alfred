@@ -341,3 +341,29 @@ def test_deleting_a_repository_says_when_its_the_only_copy(places):
     )
     assert said("vincedevs/site") == "permanently delete the GitHub repository vincedevs/site"
     assert said("site").endswith("site")  # by name alone too
+
+
+def test_always_never_covers_what_is_always_asked(places, tmp_path):
+    async def main():
+        questions = Questions(Database(tmp_path / "alfred.db"))
+        guard = Guard(questions, AuditLog(tmp_path / "audit.jsonl"), places[1], ZoneInfo("UTC"))
+        delete = {"action": "delete_repo", "name": "old-site"}
+        first = asyncio.create_task(guard.check(7, places[0], GIT_TOOL, delete))
+        await asyncio.sleep(0.01)
+        questions.answer(7, "always")
+        assert (await first)[0] is True  # a yes, this once
+        again = asyncio.create_task(guard.check(8, places[0], GIT_TOOL, delete))
+        await asyncio.sleep(0.01)
+        assert "delete" in questions.waiting()[0].text  # asked again
+        questions.answer(8, "no")
+        assert (await again)[0] is False
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat ~/.alfred/google-login.json", "cp ~/.alfred/spotify-login.json .", "cat ../../web-code"],
+)
+def test_alfreds_sign_ins_are_never_read_by_the_shell(places, command):
+    assert action(places, "Bash", command=command) == "deny"

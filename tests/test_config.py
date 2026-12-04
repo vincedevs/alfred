@@ -11,6 +11,10 @@ def test_defaults_need_only_the_api_key():
     config = load_config(KEY)
     assert (config.live_model, config.delegate_model) == ("gpt-live-1.1", "gpt-6-luna")
     assert config.agent_model == "claude-haiku-5-5"
+    assert config.hard_agent_model == "claude-sonnet-5-5"  # only big builds, analysis, retries
+    assert load_config(KEY | {"ALFRED_HARD_AGENT_MODEL": "claude-opus-5-5"}).hard_agent_model == (
+        "claude-opus-5-5"
+    )
     assert config.wakeword_dir == PROJECT_ROOT / "models"
     assert config.github_token is None and config.web_port is None
     assert config.projects_dir == config.data_dir / "projects"

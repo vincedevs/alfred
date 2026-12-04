@@ -161,3 +161,51 @@ def test_the_shell_ignores_caches_and_has_no_github_token(tmp_path):
     assert env["GIT_CONFIG_COUNT"] == "1"
     assert env["GIT_CONFIG_VALUE_0"] == str(tmp_path / "gitignore")
     assert "GH_TOKEN" not in env and env["UV_CACHE_DIR"] == str(tmp_path / ".cache" / "uv")
+
+
+def test_most_tasks_run_on_haiku_and_hard_ones_on_sonnet_even_after_a_restart(tmp_path):
+    async def run(task_id, project, request, resuming):
+        return "done"
+
+    async def main():
+        db, agent = make(tmp_path, run)
+        light = agent.start("fix the typo", "portfolio")
+        hard = agent.start("train a model and push it", "forecast", hard=True)
+        await agent.wait(light, 1)
+        await agent.wait(hard, 1)
+        assert agent._options(light, "portfolio", None).model == "claude-haiku-5-5"
+        assert agent._options(hard, "forecast", None).model == "claude-sonnet-5-5"
+        crashed = db.add_task("forecast", "half-done", "claude-sonnet-5-5")
+        assert db.running_tasks()[0].model == "claude-sonnet-5-5"  # resumed on the same model
+        assert agent._options(crashed, "forecast", None).model == "claude-sonnet-5-5"
+
+    asyncio.run(main())
+
+
+def test_a_database_from_before_task_models_keeps_its_tasks(tmp_path):
+    import sqlite3
+
+    from alfred.db import VERSION
+
+    path = tmp_path / "alfred.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE tasks (id INTEGER PRIMARY KEY, project TEXT NOT NULL, request TEXT "
+            "NOT NULL, status TEXT NOT NULL, result TEXT, created_at REAL NOT NULL, "
+            "finished_at REAL, told_user INTEGER NOT NULL DEFAULT 0)"
+        )
+        conn.execute("INSERT INTO tasks VALUES (1, 'p', 'old work', 'done', 'ok', 1.0, 2.0, 1)")
+        conn.execute(f"PRAGMA user_version = {VERSION}")
+    conn.close()
+    db = Database(path)
+    task = db.get_task(1)
+    assert task.request == "old work" and task.model == ""  # kept, on the default model
+    assert db.get_task(db.add_task("p", "new", "claude-sonnet-5-5")).model == "claude-sonnet-5-5"
+
+
+def test_the_shell_cant_read_alfreds_sign_ins_or_the_page_code(tmp_path):
+    from alfred.agent import secret_reads
+
+    denied = secret_reads(tmp_path)
+    assert f"Read(/{tmp_path}/*-login.json)" in denied
+    assert f"Read(/{tmp_path / 'web-code'})" in denied

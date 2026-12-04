@@ -147,9 +147,11 @@ Latency and turn-taking are measured with fd-benchmark: [docs/benchmarking.md](d
 
 ## Costs and privacy
 
-Talking costs about $0.05 a minute (OpenAI). The agent's tasks are billed by Claude (deep
-research uses Sonnet, `ALFRED_RESEARCH_MODEL`, and many calls: it counts most); each
-one's cost is in the log. Nothing is sent before "Hey Alfred", except when he speaks up
+Talking costs about $0.05 a minute (OpenAI). The agent's tasks are billed by Claude: most run on
+Haiku; hard ones (a big build, analysis or machine learning, a retry after a failure, or
+when you ask) on Sonnet, `ALFRED_HARD_AGENT_MODEL`; deep research uses Sonnet,
+`ALFRED_RESEARCH_MODEL`, and many calls: it counts most. Each task's model is on screen and
+its cost in the log. Nothing is sent before "Hey Alfred", except when he speaks up
 about a task. Scanned pages and images in the library are read by Claude (about 2,000
 tokens a page; he asks before a scan of over 10,000 pages, and reads at most 20,000 a
 day); text PDFs and Office files are read on the Pi. For meaning search, the text of every file goes

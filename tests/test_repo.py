@@ -221,3 +221,33 @@ def test_a_projects_git_history_can_be_removed_here(project, tmp_path):
         assert await git.run(project, {"action": "remove_git"}) == "There's no .git folder here."
 
     asyncio.run(main())
+
+
+def test_google_tokens_and_sign_in_files_count_as_secrets():
+    from alfred.repo import SECRETS, secret_file
+
+    assert SECRETS.search("token = 'ya29." + "a0AfH6SMB" * 4 + "'")
+    assert SECRETS.search("refresh: 1//0" + "gAbCdEfGhIjKlMn" * 3)
+    assert secret_file("google-login.json") and secret_file("web-code")
+    assert not secret_file("login.json")
+
+
+def test_a_secret_check_that_cant_run_commits_nothing(project, tmp_path, monkeypatch):
+    git = Git(None, tmp_path / "ignore")
+
+    async def main():
+        await git.run(project, {"action": "start"})
+        (project / "index.html").write_text("<h1>Site</h1>")
+        real = git._run
+
+        async def broken(folder, *args, **kwargs):
+            if args[:3] == ("git", "diff", "--cached") and "-U0" in args:
+                return 1, "fatal: something broke"
+            return await real(folder, *args, **kwargs)
+
+        monkeypatch.setattr(git, "_run", broken)
+        said = await git.run(project, {"action": "commit", "message": "Site"})
+        assert "couldn't check the changes for secrets" in said
+        assert git_out(project, "diff", "--cached", "--name-only") == ""  # unstaged again
+
+    asyncio.run(main())

@@ -24,6 +24,7 @@ from alfred.questions import Questions, is_decision
 from alfred.reminders import Reminders
 
 QUICK_ANSWER_SECONDS = 12  # work done within this is answered straight away
+RETRY_MINUTES = 30  # a request this soon after a failed task in its project is a retry
 
 
 def delegate_tools(
@@ -38,7 +39,9 @@ def delegate_tools(
     music: Music | None = None,
     google: Google | None = None,
 ) -> list:
-    async def do_task(params: FunctionCallParams, request: str, project: str = ""):
+    async def do_task(
+        params: FunctionCallParams, request: str, project: str = "", hard: bool = False
+    ):
         """Hand work to the agent: anything beyond a quick web search. It can read, write
         and run code, use git and GitHub, do deep research (minutes, with a checked report),
         make files and pages, and learn skills.
@@ -47,15 +50,33 @@ def delegate_tools(
         are much faster.
 
         Args:
-            request: The task in full: the user's goal, every detail they gave, their latest
-                correction. For a follow-up, say what it follows on from.
+            request: The task in full, in the user's words: their goal, every detail they
+                gave, their latest correction. For a follow-up, say what it follows on from.
+                Name a file only if the user named it; never one you guessed.
             project: The project it belongs to, as the user named it ("portfolio"). For
                 something new to build (a game, a site, an app), a short name for it
                 ("flappy bird"): it gets its own project. Empty for anything else.
+            hard: False (a faster model) for almost everything: questions about their
+                files, web lookups, small or quick code (a script, a simple page or game, a
+                one-file fix), publishing, git. True (a stronger, slower model) only for: a
+                big build with several parts (an app with tests, a data or machine-learning
+                pipeline, analysis across datasets), a retry because the last result failed
+                or was wrong, or the user asking for it ("use Sonnet", "take your time",
+                "do it properly"). "Quick", "simple" or "rough" from the user: always False.
         """
         name = agent.projects.resolve(project)
-        display.step("🧠", "handed to Claude", route="by Claude")
-        task_id = agent.start(request, name)
+        last = db.last_task(name)
+        if (  # the last try here failed just now: the stronger model tries again
+            not hard
+            and project
+            and last
+            and last.status == "failed"
+            and time.time() - (last.finished_at or 0) < RETRY_MINUTES * 60
+        ):
+            hard = True
+        model = display.model_name(agent.model_for(hard))
+        display.step("🧠", f"handed to Claude ({model})", route=f"by Claude {model}")
+        task_id = agent.start(request, name, hard)
         task = await agent.wait(task_id, QUICK_ANSWER_SECONDS)
         if task.status == "running":
             asked = any(q.task_id == task_id for q in questions.waiting())
@@ -92,6 +113,10 @@ def delegate_tools(
                 "yes, and don't ask again", otherwise "no". Otherwise their own words.
         """
         asked = next((q for q in questions.waiting() if q.task_id == task_id), None)
+        if asked and questions.late_copy(asked, answer):  # their answer went to the last one
+            note = "Passed on; the task carries on. Acknowledge in a word or two."
+            await params.result_callback({"task_id": task_id, "note": note})
+            return
         if asked and asked.kind == "approve" and not is_decision(answer):  # never a silent no
             note = 'A yes-or-no question: answer again with exactly "yes", "always" or "no".'
             await params.result_callback({"task_id": task_id, "note": note})

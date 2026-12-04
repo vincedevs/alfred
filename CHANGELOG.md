@@ -5,6 +5,18 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## 1.2.0
 
 ### Added
+- **Data analysis and machine learning:** a new starter skill, `analysing-data-and-ml`:
+  EDA, then a sound scikit-learn model (a held-out test set, a fixed seed, a baseline,
+  cross-validation, preprocessing in a pipeline, no leakage), delivered as code, uv
+  dependencies, run instructions and a README with the results. PyTorch only when asked
+  or the data needs it. It reaches existing installs once.
+- **Haiku for most tasks, Sonnet for hard ones:** the delegate marks a task hard only for
+  a big build (an app with tests, a data or machine-learning pipeline, analysis across
+  datasets), a retry after a failed or wrong result, or when you ask ("use Sonnet", "take
+  your time"); "quick" keeps Haiku. A request within 30 minutes of a failed task in the
+  same project goes to Sonnet. Each task keeps its model, after a restart too, and the
+  Tasks panel shows it. `ALFRED_HARD_AGENT_MODEL` sets the hard model; existing databases
+  gain the column in place.
 - **Zips are unpacked** into their files, named by their path inside (Mac names too); zip
   bombs, paths that climb out, damaged entries and clutter are refused or skipped, each
   with the reason. A dropped folder keeps its folder names the same way.
@@ -133,6 +145,22 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   `cp skills/answering-from-documents/SKILL.md ~/.alfred/skills/skills/answering-from-documents/`
 
 ### Fixed
+- **"Always" never covers what is always asked:** to deleting on GitHub, throwing away
+  changes or running a script from the web, "always" is a yes for that one action; the
+  next one is asked again.
+- **A late copy of your answer can't approve the next question:** after a heard yes or
+  no, the delegate passing the same answer on seconds later no longer answers a new
+  question the task asked meanwhile.
+- **Alfred's Google and Spotify sign-ins and the apps page's code** can't be read by the
+  agent's shell, are never committed, and Google tokens are caught by the commit check.
+- A commit whose secret check can't run is refused, not let through unchecked; an access
+  code with accents or symbols is simply wrong instead of breaking the request; the
+  permission check keeps its recent approvals instead of wiping them, and drops a list
+  it never used.
+- **No near-match answers:** asked for figures the files don't hold (an export that wasn't
+  uploaded, a missing year), the agent now says what's missing instead of computing from
+  another file, period or filter. A file named in a hand-over that the user never named is
+  checked, not trusted; the delegate names only files the user did.
 - "Good night, sir." (two words) ends the conversation too: only "Goodnight" did, so he
   said goodbye and stayed awake.
 - An answer page is "on the apps page", not its file name read out letter by letter.

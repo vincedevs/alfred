@@ -60,7 +60,7 @@ async def run(config: Config, log_file: str = "") -> None:
         services.web.link("library") if services.web else None,
         [
             f"voice {config.live_model} · delegate {config.delegate_model} · "
-            f"agent {config.agent_model}",
+            f"agent {config.agent_model} (hard tasks {config.hard_agent_model})",
             "done without asking: " + (", ".join(sorted(config.trust)) or "nothing (he asks)"),
         ],
     )

@@ -4,6 +4,7 @@ import asyncio
 from zoneinfo import ZoneInfo
 
 from alfred import idle
+from alfred import questions as questions_module
 from alfred.agent import Agent
 from alfred.announcer import Announcer, opening_messages
 from alfred.apps import Apps
@@ -188,7 +189,7 @@ def test_a_yes_or_no_question_takes_only_yes_always_or_no(tmp_path):
     asyncio.run(main())
 
 
-def test_a_plain_spoken_yes_answers_the_question_at_once(tmp_path):
+def test_a_plain_spoken_yes_answers_the_question_at_once(tmp_path, monkeypatch):
     from alfred.questions import spoken_decision
 
     heard = [
@@ -216,6 +217,14 @@ def test_a_plain_spoken_yes_answers_the_question_at_once(tmp_path):
         assert await asking == "yes"
         await tools["answer_task"](params, task_id=9, answer="yes")  # the delegate, late
         assert params.result["note"].startswith("Passed on")  # not "nothing was done"
+        push = asyncio.create_task(questions.ask(9, "approve", "May I push?"))  # asked at once
+        await asyncio.sleep(0.01)
+        await tools["answer_task"](params, task_id=9, answer="yes")  # the same late copy
+        assert params.result["note"].startswith("Passed on")
+        assert [q.text for q in questions.waiting()] == ["May I push?"]  # not answered by it
+        monkeypatch.setattr(questions_module, "LATE_COPY", 0)  # later: a real reply to it
+        await tools["answer_task"](params, task_id=9, answer="no")
+        assert await push == "no"
         two = [asyncio.create_task(questions.ask(t, "approve", "May I?")) for t in (1, 2)]
         await asyncio.sleep(0.01)
         assert questions.answer_from_speech("Yes", asked) is None  # which one? the delegate
@@ -328,3 +337,25 @@ def test_his_goodbye_ends_the_conversation():
     assert is_goodbye("Goodnight, sir.") and is_goodbye("I'll hand that off, sir. Goodnight, sir.")
     assert is_goodbye("Good night, sir.") and is_goodbye("Good-night, sir!")  # how he spells it
     assert not is_goodbye("Goodnight to you too, sir. What else?") and not is_goodbye("Yes, sir.")
+
+
+def test_the_delegate_picks_the_stronger_model_for_hard_work_and_retries(tmp_path):
+    async def run(task_id, project, request, resuming):
+        if request == "build the pipeline":
+            raise RuntimeError("tests failed")
+        return "ok"
+
+    async def main():
+        db, _, _, tools = services(tmp_path, run)
+        params = Params()
+        await tools["do_task"](params, request="make a quick script", project="tools")
+        assert db.last_task("tools").model == "claude-haiku-5-5"
+        await tools["do_task"](params, request="build the pipeline", project="forecast", hard=True)
+        assert db.last_task("forecast").model == "claude-sonnet-5-5"
+        assert db.last_task("forecast").status == "failed"
+        await tools["do_task"](params, request="try again", project="forecast")
+        assert db.last_task("forecast").model == "claude-sonnet-5-5"  # a retry after a failure
+        await tools["do_task"](params, request="one more quick script", project="tools")
+        assert db.last_task("tools").model == "claude-haiku-5-5"
+
+    asyncio.run(main())

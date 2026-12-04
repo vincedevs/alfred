@@ -34,7 +34,9 @@ mic ─► wake word ─► GPT-Live (voice) ─► delegate ─► tools ─►
    model (the delegate, `ALFRED_DELEGATE_MODEL`), which searches the web on OpenAI's side
    or calls Alfred's tools here.
 3. Real work goes to `do_task`: a task in a project (or `general`). The agent resumes that
-   project's session, so it remembers what it did there. Quick tasks are answered at once;
+   project's session, so it remembers what it did there. The delegate marks a task hard
+   (a big build, analysis, a retry, or asked for): it runs on Sonnet, the rest on Haiku; a
+   request right after a failed task in that project is hard too. Quick tasks are answered at once;
    longer ones run on while you talk, and a chime marks the result.
 4. When a task needs you ("May I push to main?"), Alfred asks out loud and your answer goes
    back to it. Unanswered questions count as no after 5 minutes.

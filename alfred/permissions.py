@@ -47,9 +47,11 @@ FILE_TOOLS = {"Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit"}
 WRITE_TOOLS = {"Write", "Edit", "NotebookEdit"}
 NEVER = re.compile(
     r"\bsudo\b|\.ssh\b|\.aws\b|\.gnupg\b|\bkeychain\b|security\s+find-|\balfred\.db\b"
+    r"|-login\.json\b|\bweb-code\b"  # Alfred's Google and Spotify sign-ins, the page's code
     + rf"|{re.escape(str(PROJECT_ROOT))}",
     re.IGNORECASE,
 )
+APPROVALS_KEPT = 10_000  # allowed tool calls remembered for the SDK's second check
 GIT_TOOL = "mcp__alfred__git"
 # The sandbox can't write .git: these go through the git tool (and its questions) instead.
 GIT_WRITES = re.compile(
@@ -305,8 +307,7 @@ class Guard:
         self._skills, self._tz, self._library = skills, tz, library
         self._declined: set[tuple[int, str]] = set()  # (task, action) you said no to
         self._always: dict[tuple[str, str], date] = {}  # (project, kind) -> the day allowed
-        self.refused: set[str] = set()  # tool calls refused here
-        self._approved: set[str] = set()  # tool calls allowed here, for backstop()
+        self._approved: dict[str, None] = {}  # tool calls allowed here, for backstop()
 
     def hook_for(self, task_id: int, project: Path):
         async def pre_tool_use(hook_input: dict, tool_use_id, _context) -> dict:
@@ -314,9 +315,10 @@ class Guard:
                 task_id, project, hook_input["tool_name"], hook_input.get("tool_input") or {}
             )
             call = tool_use_id or hook_input.get("tool_use_id", "")
-            if len(self._approved) > 10_000:  # most never reach the backstop: forget them
-                self._approved.clear()
-            (self._approved if allowed else self.refused).add(call)
+            if allowed and call:
+                self._approved[call] = None
+                while len(self._approved) > APPROVALS_KEPT:  # most never reach the backstop
+                    self._approved.pop(next(iter(self._approved)))  # the oldest first
             return {
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
@@ -335,7 +337,7 @@ class Guard:
 
         call = getattr(context, "tool_use_id", None) or ""
         if call and call in self._approved:
-            self._approved.discard(call)
+            del self._approved[call]
             return PermissionResultAllow()
         logger.warning(f"Refused {tool}: it skipped the permission check")
         return PermissionResultDeny(message="Not allowed.")
@@ -372,10 +374,10 @@ class Guard:
         answer = await self._questions.ask(
             task_id, "approve", f"May I {decision.reason}?", detail=decision.detail
         )
-        if is_always(answer):
+        if is_always(answer) and decision.kind in TRUSTABLE:
             self._always[standing] = today
             return True, "approved for today"
-        if is_yes(answer):
+        if is_yes(answer) or is_always(answer):  # never-trusted kinds: yes, this once
             return True, "approved"
         self._declined.add((task_id, decision.reason))
         return False, "no answer" if answer is None else "declined"

@@ -55,13 +55,14 @@ PASSED_ON = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER")  # the rest of 
 IGNORED = [  # never committed in any project: Alfred's caches, and the usual secret files
     ".cache/", ".alfred/", ".env", ".env.*", "!.env.example", "*.pem", "*.key", "*.p12",
     "*.pfx", "*.keystore", "id_rsa*", "id_ed25519*", "id_ecdsa*", "credentials*.json",
-    "service-account*.json", ".npmrc", ".pypirc", ".netrc",
+    "service-account*.json", ".npmrc", ".pypirc", ".netrc", "*-login.json", "web-code",
 ]  # fmt: skip
 SECRET_FILES = [p for p in IGNORED if not p.startswith("!") and not p.endswith("/")]
 SHAREABLE = [p[1:] for p in IGNORED if p.startswith("!")]  # .env.example: meant to be seen
 SECRETS = re.compile(  # a token or key in a file's text
     r"gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-[A-Za-z0-9_-]{20,}"
     r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abpr]-[A-Za-z0-9-]{10,}"
+    r"|ya29\.[\w-]{20,}|\b1//0[\w-]{30,}"  # Google sign-in tokens (access, refresh)
     r"|-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"
 )
 SCOPES = {  # what a classic token needs, in words
@@ -182,7 +183,12 @@ class Git:
         await self._git(folder, "add", "-A")
         if not await self._git(folder, "status", "--porcelain"):
             return "Nothing to commit."
-        if secrets := await self._secrets(folder):
+        try:
+            secrets = await self._secrets(folder)
+        except GitError:
+            await self._git(folder, "reset", "-q")
+            raise
+        if secrets:
             await self._git(folder, "reset", "-q")  # unstaged again; the files are untouched
             looks = "looks like a secret" if len(secrets) == 1 else "look like secrets"
             raise GitError(
@@ -352,8 +358,12 @@ class Git:
         names = (await self._git(folder, "diff", "--cached", "--name-only")).splitlines()
         found = [n for n in names if secret_file(Path(n).name)]
         code, added = await self._run(folder, "git", "diff", "--cached", "-U0", keep=None)
+        if code:
+            raise GitError(
+                f"couldn't check the changes for secrets, so nothing was committed: {added}"
+            )
         current = ""
-        for line in added.splitlines() if not code else []:
+        for line in added.splitlines():
             if line.startswith("+++ b/"):
                 current = line[6:]
             elif line.startswith("+") and SECRETS.search(line) and current not in found:

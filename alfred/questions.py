@@ -18,6 +18,7 @@ from alfred.db import Database, Question
 QUESTION_TIMEOUT = 5 * 60  # seconds; a voice assistant shouldn't leave things hanging
 HEARD_WITHIN = 120  # a spoken yes or no answers a question asked this many seconds ago
 JUST_ANSWERED = 30  # seconds an answer counts as just given, when the delegate passes it too
+LATE_COPY = 8  # seconds after a heard yes or no that the delegate's copy of it may arrive
 YES = {"yes", "y", "yeah", "yep", "approved"}  # anything else is a no
 
 
@@ -69,6 +70,7 @@ class Questions:
         self.on_asked: list[Callable[[Question], None]] = []
         self.new_question = asyncio.Event()  # __main__.py wakes Alfred up with this
         self._answered_at: dict[int, float] = {}  # task -> when its last answer was given
+        self._heard: dict[int, tuple[float, str]] = {}  # task -> (when, yes or no) heard
         db.expire_waiting_questions()  # from before a restart: nobody is waiting for those
 
     async def ask(
@@ -122,10 +124,21 @@ class Questions:
         if time.time() - waiting[0].created_at > HEARD_WITHIN:
             return None
         logger.info(f"Task {waiting[0].task_id}: heard {decision!r} in {text!r}")
+        self._heard[waiting[0].task_id] = (time.time(), decision)
         return self.answer(waiting[0].task_id, decision)
 
     def just_answered(self, task_id: int) -> bool:
         return time.monotonic() - self._answered_at.get(task_id, -1e9) < JUST_ANSWERED
+
+    def late_copy(self, question: Question, answer: str) -> bool:
+        """The delegate passing on a yes or no that was already heard and passed on (by
+        answer_from_speech) moments ago, now that the task has asked something new: it
+        belongs to the earlier question. A real reply to this one, a plain yes or no, is
+        heard the same way; only the delegate's copy arrives this soon."""
+        when, decision = self._heard.get(question.task_id, (0.0, ""))
+        said = (answer or "").strip().lower().rstrip(".!")
+        same = said == decision or (decision == "yes" and is_yes(answer))
+        return same and question.created_at >= when and time.time() - when < LATE_COPY
 
     def waiting(self) -> list[Question]:
         return self._db.waiting_questions()

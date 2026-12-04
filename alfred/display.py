@@ -168,8 +168,15 @@ def costs() -> tuple[float, float]:
     return _spent["openai"] + live, _spent["claude"]
 
 
-def task_started(task_id: int, project: str, request: str) -> None:
-    _tasks[task_id] = {"project": project, "started": time.monotonic(), "now": request[:70]}
+def task_started(task_id: int, project: str, request: str, model: str = "") -> None:
+    _tasks[task_id] = {"project": project, "started": time.monotonic(), "now": request[:70],
+                       "model": model_name(model)}  # fmt: skip
+
+
+def model_name(model: str) -> str:
+    """ "claude-sonnet-5-5" -> "Sonnet"; anything else as it is."""
+    parts = model.split("-")
+    return parts[1].title() if len(parts) > 1 and parts[0] == "claude" else model
 
 
 def task_ran(task_id: int, turns: int, used: int, cost: float) -> None:
@@ -232,7 +239,7 @@ def _tasks_panel(tasks: dict[int, dict], asking: set[int]) -> Panel:
         grid.add_row(
             Text("?", "bold yellow") if waiting else _spinner,
             f"#{task_id}",
-            task["project"],
+            f"{task['project']} · {task['model']}" if task.get("model") else task["project"],
             _clock(time.monotonic() - task["started"]),
             Text("waiting for your answer", "yellow") if waiting else task["now"],
         )
@@ -359,7 +366,7 @@ def quotes(citations: list[dict]) -> None:
     web = any(c.get("url") for c in citations)
     files = any(not c.get("url") for c in citations)
     route = ("from your files" + (" and the web" if web else "")) if files else "from the web"
-    by = ", by Claude" if _asked["route"] == "by Claude" else ""
+    by = f", {_asked['route']}" if _asked["route"].startswith("by Claude") else ""
     n = len(citations)
     step("✅", f"{n} quote{'s' * (n > 1)} checked", route + by)
     body = Group(*(

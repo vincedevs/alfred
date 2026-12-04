@@ -64,11 +64,11 @@ class AppsPage(SimpleHTTPRequestHandler):
             for part in (self.headers.get("Cookie") or "").split(";")
             if "=" in part
         )
-        if hmac.compare_digest(cookies.get(COOKIE, ""), self.code):
+        if same(cookies.get(COOKIE, ""), self.code):
             return True
         url = urlsplit(self.path)
         query = parse_qs(url.query)
-        if self.command == "GET" and hmac.compare_digest(query.get("code", [""])[0], self.code):
+        if self.command == "GET" and same(query.get("code", [""])[0], self.code):
             rest = urlencode({k: v for k, v in query.items() if k != "code"}, doseq=True)
             self.send_response(303)
             self.send_header(
@@ -379,6 +379,11 @@ def start_web(
         return None
     web.start()
     return web
+
+
+def same(given: str, code: str) -> bool:
+    """The access code, compared in constant time; any text (accents too) is just wrong."""
+    return hmac.compare_digest(given.encode(), code.encode())
 
 
 def access_code(data_dir: Path) -> str:

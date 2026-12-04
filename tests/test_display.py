@@ -14,13 +14,14 @@ def test_the_dock_shows_tasks_questions_and_costs(monkeypatch):
     monkeypatch.setattr(display, "_questions", {})
     monkeypatch.setattr(display, "_spent", {"openai": 0.25, "claude": 0.5})
     monkeypatch.setattr(display, "_voice", {"since": time.monotonic() - 60, "per_minute": 0.05})
-    display.task_started(23, "harbor-bakery", "Build a site")
+    display.task_started(23, "harbor-bakery", "Build a site", "claude-sonnet-5-5")
     display.tool("mcp__alfred__git", {"action": "commit", "message": "Add the site\n\nmore"}, 23)
     display.task_started(24, "general", "Delete a repo")
     display.asking(1, 24, "May I permanently delete the GitHub repository a/b?", "git tool: …")
     display.console.print(display._view())
     shown = display.console.export_text()
     assert "#23" in shown and "git commit: Add the site" in shown
+    assert "harbor-bakery · Sonnet" in shown  # which model took the task
     assert "waiting for your answer" in shown and "Task #24 asks" in shown
     assert "OpenAI ≈$0.30" in shown and "Claude ≈$0.50 on your plan" in shown  # the minute open
     display.closed(1)
