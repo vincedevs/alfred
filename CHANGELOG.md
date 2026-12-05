@@ -169,9 +169,9 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ### Fixed
 - **A name said in part is passed on as said:** the names from your files that help GPT-Live
-  hear them are only some of them, and a partial name was completed from that list, so a
-  question about anyone sharing that name became a question about the one listed. The list
-  now says it's for hearing names, not completing them.
+  hear them are now given as separate words, without titles or initials, so a surname said
+  alone isn't completed to whichever person the list held; and when the passages fit a
+  question more than one way (two people with the name you gave), the answer gives each.
 - **Nothing is lost for sharing a page or a sheet with something else:** search kept one
   passage per location, so a row naming a product lost to another row of the same 500, and
   a second person on a page, in the page's other passage, was never seen. A page or section of up to 3,000 characters now comes whole; a big part (a sheet's

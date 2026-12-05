@@ -653,7 +653,7 @@ def test_each_file_gets_a_line_on_what_it_is_and_is_found_by_it(tmp_path):
 
 def test_the_names_in_files_help_gpt_live_hear_them(tmp_path):
     async def describer(files):
-        return [{"about": "Board deck", "names": ["Kalinaw Bay Power", "Molave Gate"]}]
+        return [{"about": "Board deck", "names": ["Kalinaw Bay Power", "Dr. Lina M. Okafor"]}]
 
     async def main():
         library = Library(tmp_path / "library", None, Limits(max_mb=5), describer=describer)
@@ -664,8 +664,9 @@ def test_the_names_in_files_help_gpt_live_hear_them(tmp_path):
                 break
             await asyncio.sleep(0.01)
         assert library.get(doc.id).about == "Board deck"
-        assert "Kalinaw Bay Power, Molave Gate." in library.names_text()
-        assert "never adding to a name" in library.names_text()  # for hearing, not completing
+        names = library.names_text()
+        assert "Kalinaw, Bay, Power, Lina, Okafor." in names  # words: no initials, no titles
+        assert "Lina Okafor" not in names  # nothing to complete "Okafor" said alone with
         await library.stop()
 
     asyncio.run(main())

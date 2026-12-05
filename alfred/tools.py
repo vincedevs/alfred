@@ -260,7 +260,8 @@ def delegate_tools(
     ):
         """Search the user's files, fast: the best passages for a question of fact, each
         with its document and location. Not for summaries, sums or comparing files:
-        do_task.
+        do_task. When the passages fit the question more than one way (two people with
+        the name the user gave), the answer gives each.
 
         Args:
             query: The question's key words, in English (translate Taglish).

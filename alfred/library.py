@@ -120,7 +120,8 @@ FIND_SECONDS = 10.0  # find_text stops after this; narrow it to one file
 PATTERN_AT_MOST = 200  # characters in a find_text pattern
 LISTED_IN_PROMPTS = 40  # more files than this: a summary instead of every name
 EMBEDDING_PRICES = {"text-embedding-3-large": 0.13, "text-embedding-3-small": 0.02}  # $ / 1M
-NAMES_IN_PROMPTS = 100  # names from the files GPT-Live is told, the commonest first
+NAME_WORDS_IN_PROMPTS = 150  # words of names in the files GPT-Live is told, commonest first
+NAME_WORD = re.compile(r"[^\W\d_]{3,}")  # a word of a name: no initials or titles
 RETRY_SECONDS = 20  # a failed Claude call is tried once more after this
 RECHECK_SECONDS = 600  # paused files (daily scan limit) are looked at again this often
 
@@ -411,19 +412,24 @@ class Library:
         )
 
     def names_text(self) -> str:
-        """For GPT-Live: the names in the user's files, so it hears "Kalinaw" as Kalinaw."""
+        """For GPT-Live: the words of the names in the user's files, so it hears "Kalinaw" as
+        Kalinaw. Words, not whole names: a surname said alone isn't completed to whichever
+        person the list happens to hold."""
         counts = Counter(
-            name for doc in self.documents() if doc.names for name in doc.names.split("; ")
+            word
+            for doc in self.documents()
+            if doc.names
+            for name in doc.names.split("; ")
+            for word in NAME_WORD.findall(name)
+            if word.lower() not in COMMON_WORDS
         )
-        names = [name for name, _ in counts.most_common(NAMES_IN_PROMPTS)]
-        if not names:
+        words = [word for word, _ in counts.most_common(NAME_WORDS_IN_PROMPTS)]
+        if not words:
             return ""
         return (
-            "\n\n## Names in the user's files\nWhat sounds like one of these is that name: "
-            + ", ".join(names)
-            + ". These are for hearing names right, and they aren't every name in the files: "
-            "pass on what the user said as they said it, never adding to a name they gave in "
-            "part."
+            "\n\n## Words in names in the user's files\nWhat sounds like one of these is that "
+            "word: " + ", ".join(words) + ". They're for hearing names right; who a name "
+            "belongs to is in the files: pass on a name as the user said it."
         )
 
     def waiting_text(self) -> str:
