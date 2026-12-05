@@ -222,29 +222,31 @@ def test_search_gives_the_whole_passage(tmp_path):
 def test_a_name_said_in_full_finds_its_row_among_rows_alike(tmp_path):
     from alfred.library import word_pairs
 
-    assert {"betty twin", "twin pack"} <= word_pairs("How much is the Betty Twin Pack at 7-Eleven?")
-    assert word_pairs("Coca-Cola can 330 ml") == {"coca cola", "cola can", "can 330", "330ml"}
+    assert {"harbor blend", "blend coffee"} <= word_pairs(
+        "How much is Harbor Blend Coffee at Northside?"
+    )
+    assert word_pairs("Juno Cola can 500 ml") == {"juno cola", "cola can", "can 500", "500ml"}
     assert word_pairs("Who is the CIO of the university") == set()  # everyday words: none
 
     async def body(library):
         header = "SKU,Product Name,Brand,Category,Unit Price (PHP),Unit Cost (PHP)\n"
-        rows = [  # Betty's other products, and other brands' twin packs: the words, apart
-            f"SKU-{n},Betty Tissue Pack {n},Betty,Personal Care,{n}.50,{n}.25" if n % 2 else
-            f"SKU-{n},Twin Soap Pack {n},Safeguard,Personal Care,{n}.50,{n}.25"
+        rows = [  # Harbor's other products, and other brands' blends: the words, apart
+            f"SKU-{n},Harbor Tea Box {n},Harbor,Drinks,{n}.50,{n}.25" if n % 2 else
+            f"SKU-{n},Blend Coffee Jar {n},Kestrel,Drinks,{n}.50,{n}.25"
             for n in range(1, 900)
         ]  # fmt: skip
-        rows[640] = "SKU-641,Betty Twin Pack,Betty,Personal Care,94.06,68.53"
+        rows[640] = "SKU-641,Harbor Blend Coffee,Harbor,Drinks,94.06,68.53"
         await ready(library, "store.csv", (header + "\n".join(rows)).encode())
-        ranked, named = library._by_phrase(word_pairs("Betty Twin Pack"), None, [])
+        ranked, named = library._by_phrase(word_pairs("Harbor Blend Coffee"), None, [])
         first = ranked[0]
         assert named[0] == first  # and it names the product: kept first above a re-ranker
         text = library._sql("SELECT text FROM chunks WHERE rowid = ?", (first,))[0][0]
-        assert "Betty Twin Pack" in text  # first, over rows that have the words apart
+        assert "Harbor Blend Coffee" in text  # first, over rows that have the words apart
         found = await library.search(
-            "unit price of the product named Betty Twin Pack", words="Betty Twin Pack"
+            "unit price of the product named Harbor Blend Coffee", words="Harbor Blend Coffee"
         )
-        assert "Betty Twin Pack" in found[0]["passage"]
-        whole = await library.search("Personal Care unit price", limit=8)  # one location,
+        assert "Harbor Blend Coffee" in found[0]["passage"]
+        whole = await library.search("Drinks unit price", limit=8)  # one location,
         assert len({hit["passage"] for hit in whole}) > 1  # rows 2-501: its chunks all count
 
         async def contrary(query, texts):  # a re-ranker that gets it backwards
@@ -252,25 +254,25 @@ def test_a_name_said_in_full_finds_its_row_among_rows_alike(tmp_path):
 
         library._reranker = contrary
         found = await library.search(
-            "unit price of the product named Betty Twin Pack", words="Betty Twin Pack"
+            "unit price of the product named Harbor Blend Coffee", words="Harbor Blend Coffee"
         )
-        assert "Betty Twin Pack" in found[0]["passage"]  # a name said in full stays on top
+        assert "Harbor Blend Coffee" in found[0]["passage"]  # a name said in full stays on top
 
     with_library(tmp_path, body)
 
 
 def test_a_short_page_comes_whole_so_nothing_on_it_is_missed(tmp_path):
     page = (
-        "Vice Chancellor for Academic Affairs: Dr. Helena M. Cruz, Learning Sciences. "
-        + "The schools report to the vice chancellors and meet every term. " * 25
-        + "Chair of Quantitative Methods: Dr. Anders J. Cruz, Biostatistics."
+        "Head of Research: Dr. Lina Okafor, Chemistry. "
+        + "The teams report to the heads and meet every term. " * 40
+        + "Head of Teaching: Dr. Tomas Okafor, Physics."
     )
 
     async def body(library):
         await ready(library, "org.pdf", pdf_bytes(tmp_path, [page]))
         assert len(library._sql("SELECT rowid FROM chunks")) > 1  # the page is two chunks
-        found = await library.search("Dr. Helena M. Cruz title", words="Doctor Cruz")
-        assert "Helena" in found[0]["passage"] and "Anders" in found[0]["passage"]
+        found = await library.search("Dr. Lina Okafor title", words="Doctor Okafor")
+        assert "Lina" in found[0]["passage"] and "Tomas" in found[0]["passage"]
         assert [hit["location"] for hit in found].count("page 1") == 1  # given once
 
     with_library(tmp_path, body)

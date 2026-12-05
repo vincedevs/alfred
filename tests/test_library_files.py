@@ -40,18 +40,18 @@ async def settled(library: Library) -> list:
 def test_a_zip_is_unpacked_into_its_files(run, tmp_path):  # noqa: F811
     policy = b"Late payments incur a penalty of 5% per month."
     data = zipped({
-        "ME4/policy.txt": policy,
-        "ME4/copy.txt": policy,  # the same file twice
-        "ME4/reports/q3.csv": b"Month,Sales\nJuly,120\n",
-        "ME4/archive/q3.csv": b"Month,Sales\nJuly,99\n",  # same name, other folder
-        "ME4/inner.zip": zipped({"notes.txt": b"The office opens at 8:30."}),
-        "ME4/../../escape.txt": b"climbs out", "ME4/__MACOSX/._x": b"", "ME4/.DS_Store": b"",
+        "Batch/policy.txt": policy,
+        "Batch/copy.txt": policy,  # the same file twice
+        "Batch/reports/q3.csv": b"Month,Sales\nJuly,120\n",
+        "Batch/archive/q3.csv": b"Month,Sales\nJuly,99\n",  # same name, other folder
+        "Batch/inner.zip": zipped({"notes.txt": b"The office opens at 8:30."}),
+        "Batch/../../escape.txt": b"climbs out", "Batch/__MACOSX/._x": b"", "Batch/.DS_Store": b"",
     })  # fmt: skip
 
     async def body(library):
-        doc, what = library.add("ME4.zip", data)
+        doc, what = library.add("Batch.zip", data)
         assert doc is None and what == (
-            "ME4.zip: 4 added, 1 already there, 1 zip(s) inside unpacked, "
+            "Batch.zip: 4 added, 1 already there, 1 zip(s) inside unpacked, "
             "1 skipped (a path outside the zip)"
         )
         names = sorted(d.name for d in await settled(library))
@@ -212,10 +212,10 @@ def test_a_cell_reads_as_the_spreadsheet_shows_it():
         return as_shown(sheet["A1"])
 
     assert shown(0.336, "0.0%") == "33.6%"
-    assert shown(2727742.2251, "#,##0.00") == "2,727,742.23"
-    assert shown(2727742.2251, '"₱"#,##0.00;[Red]-"₱"#,##0.00') == "2,727,742.23"
+    assert shown(1234567.8951, "#,##0.00") == "1,234,567.90"
+    assert shown(1234567.8951, '"$"#,##0.00;[Red]-"$"#,##0.00') == "1,234,567.90"
     assert shown(1555, "#,##0") == "1,555" and shown(3.14159, "0.00") == "3.14"
-    assert shown(2727742.2251) == 2727742.2251  # General: as it is
+    assert shown(1234567.8951) == 1234567.8951  # General: as it is
     assert shown(12345.678, "0.00E+00") == 12345.678 and shown("SKU-1", "0.00") == "SKU-1"
     assert shown(datetime.datetime(2026, 12, 4), "yyyy-mm-dd") == "2026-12-04"
     assert shown(datetime.datetime(2026, 12, 4, 9, 30), "yyyy-mm-dd h:mm") == "2026-12-04 09:30:00"
@@ -228,7 +228,7 @@ def test_a_chart_in_a_workbook_reads_as_its_figures(tmp_path):
 
     book = Workbook()
     sheet = book.active
-    sheet.title = "Sales Analysis"
+    sheet.title = "Revenue"
     for row in [("Category", "Revenue"), ("Bakery", 0.25), ("Snacks", 0.75)]:
         sheet.append(row)
     for cell in ("B2", "B3"):
@@ -243,7 +243,7 @@ def test_a_chart_in_a_workbook_reads_as_its_figures(tmp_path):
     book.create_sheet("Notes").add_chart(line, "A1")
     book.save(path := tmp_path / "sales.xlsx")
     charts = [p for p in row_parts(path) if "chart" in p.location]
-    assert [p.location for p in charts] == ["sheet Sales Analysis, chart 1", "sheet Notes, chart 1"]
+    assert [p.location for p in charts] == ["sheet Revenue, chart 1", "sheet Notes, chart 1"]
     assert charts[0].text.startswith("### Column chart: Revenue by Category")
     assert "| Bakery | 25% |" in charts[0].text and "| Snacks | 75% |" in charts[0].text
     assert charts[1].text.startswith("### Line chart\n") and "| 2 | 75% |" in charts[1].text
@@ -665,6 +665,7 @@ def test_the_names_in_files_help_gpt_live_hear_them(tmp_path):
             await asyncio.sleep(0.01)
         assert library.get(doc.id).about == "Board deck"
         assert "Kalinaw Bay Power, Molave Gate." in library.names_text()
+        assert "never adding to a name" in library.names_text()  # for hearing, not completing
         await library.stop()
 
     asyncio.run(main())

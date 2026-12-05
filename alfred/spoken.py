@@ -1,14 +1,23 @@
-"""Figures as they're said. GPT-Live reads "₱2,727,742.23" in pieces ("2,727 … ,742
-pesos 23"), so a listener hears thousands; given the words, it says them right."""
+"""Figures as they're said. GPT-Live reads a long figure ("1,234,567.89") in pieces, so a
+listener can hear thousands where there are millions; given the words, it says them right."""
 
 import re
 
+# Each currency: how it's written before or after a figure, and its units in words
+CURRENCIES = [
+    (r"₱|PHP|pesos?", "pesos", "centavos"),
+    (r"\$|USD|dollars?", "dollars", "cents"),
+    (r"€|EUR|euros?", "euros", "cents"),
+    (r"£|GBP|pounds?", "pounds", "pence"),
+    (r"¥|JPY|yen", "yen", ""),
+    (r"₹|INR|rupees?", "rupees", "paise"),
+]
+MONEY = "|".join(f"(?:{written})" for written, _, _ in CURRENCIES)
 AMOUNT = re.compile(
-    r"(?P<peso>₱|PHP\s?|P(?=\d))?(?P<number>\d{1,3}(?:,\d{3})+(?:\.\d+)?)"
-    r"(?P<pesos>\s?(?:pesos?|PHP))?",
+    rf"(?P<before>(?:{MONEY})\s?)?(?P<number>\d{{1,3}}(?:,\d{{3}})+(?:\.\d+)?)"
+    rf"(?P<after>\s?(?:{MONEY})\b)?",
     re.I,
-)  # 2,727,742.23, ₱953,646.02, 74,513 units: with thousands commas, so never a phone
-# number, a barcode or a year
+)  # figures with thousands commas only, so never a phone number, a code or a year
 ONES = (
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
     "fifteen sixteen seventeen eighteen nineteen"
@@ -36,17 +45,29 @@ def in_words(number: int) -> str:
     return ", ".join(reversed(groups))
 
 
+def currency(written: str) -> tuple[str, str] | None:
+    """A currency as written ("₱", "USD", "dollars") as its units in words."""
+    for pattern, units, cents in CURRENCIES:
+        if written and re.fullmatch(pattern, written.strip(), re.I):
+            return units, cents
+    return None
+
+
 def said(match: re.Match) -> str:
     whole, _, decimals = match["number"].replace(",", "").partition(".")
     words = in_words(int(whole))
-    if match["peso"] or match["pesos"]:
+    money = currency(match["before"] or "") or currency(match["after"] or "")
+    if money:
+        units, cents_name = money
         cents = int((decimals + "00")[:2]) if decimals else 0
-        return f"{words} pesos" + (f" and {in_words(cents)} centavos" if cents else "")
+        return f"{words} {units}" + (
+            f" and {in_words(cents)} {cents_name}" if cents and cents_name else ""
+        )
     return words + (" point " + " ".join(ONES[int(d)] for d in decimals) if decimals else "")
 
 
 def amounts_said(text: str) -> str:
-    """How to say the big figures in `text`, for whoever speaks it; empty if there are none."""
+    """How to say the long figures in `text`, for whoever speaks it; empty if there are none."""
     found = dict.fromkeys((m[0].strip(), said(m)) for m in AMOUNT.finditer(text or ""))
     if not found:
         return ""

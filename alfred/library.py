@@ -104,9 +104,9 @@ RECORDS_FROM_MB = 10  # such a file this big is records: found by keyword, never
 # (a 1 GB log is a million lines: hours of embedding and about $40, for lines that keyword
 # search and find_text already find exactly)
 WHOLE_PART_AT_MOST = 3000  # characters: a page or section this short is given whole, so
-# what's on it isn't missed for being on its other chunk ("Dr. Cruz" is two people)
-PAIR_IN_AT_MOST = 10  # passages a pair is in, at most, to count: "applied intelligence",
-# on every page's heading, names nothing
+# what's on it isn't missed for being on its other chunk
+PAIR_IN_AT_MOST = 10  # passages a pair of words is in, at most, to count: one in more is
+# a heading or a stock phrase (a name printed on every page), and names nothing
 NAMED_IN_AT_MOST = 3  # passages a pair of the user's words is in, at most, to name something
 NAMED_KEPT = 2  # passages naming it, kept first whatever the re-ranker thinks
 PHRASE_WEIGHT = 2.0  # words side by side as the user said them: the surest match there is
@@ -421,7 +421,9 @@ class Library:
         return (
             "\n\n## Names in the user's files\nWhat sounds like one of these is that name: "
             + ", ".join(names)
-            + "."
+            + ". These are for hearing names right, and they aren't every name in the files: "
+            "pass on what the user said as they said it, never adding to a name they gave in "
+            "part."
         )
 
     def waiting_text(self) -> str:
@@ -1162,7 +1164,7 @@ class Library:
         # apart, so a million log lines can't push the documents out of the candidates
         ranked = [(await asyncio.to_thread(self._by_keyword, keywords, doc, records), 1.0)]
         named: list[int] = []  # passages with a rare pair of the user's words: kept on top
-        if pairs := word_pairs(words or query):  # the user's own: "Betty Twin Pack", "AI 406"
+        if pairs := word_pairs(words or query):  # the user's own: a name, a product, a code
             found, named = await asyncio.to_thread(self._by_phrase, pairs, doc, records)
             ranked.append((found, PHRASE_WEIGHT))
         if records:
@@ -1289,8 +1291,8 @@ class Library:
 
     def _best_rows(self, scores: dict[int, float], wanted: int) -> list:
         """The best-scored chunks. Each counts on its own: a page's chunks overlap by only a
-        little, so the next one holds other names and rows ("Dr. Cruz" is two people, on
-        two chunks of one page), and 500 rows of a sheet are one location."""
+        little, so the next one holds other names and rows, and 500 rows of a sheet are one
+        location."""
         rows, seen = [], set()
         for rowid in sorted(scores, key=scores.get, reverse=True):
             row = self._sql(
@@ -1331,7 +1333,7 @@ class Library:
         first (the whole name over a passage that repeats one part of it, a row's own name
         over the header every row shares), then by keyword score: a product, branch or
         person named in full outranks passages that only share its common words. Also the
-        passages that name it: those with a pair found in few passages ("betty twin")."""
+        passages that name it: those with a pair found in few passages."""
         marks = ",".join("?" * len(records))
         where = " AND doc_id = ?" if doc else f" AND doc_id NOT IN ({marks})" if records else ""
         sql = (
@@ -1346,7 +1348,7 @@ class Library:
             said = f" {' '.join(re.findall(r'[a-z0-9]+', row['text'].lower()))} "
             covered.append({pair for pair in pairs if f" {pair} " in said})
         many = Counter(pair for has in covered for pair in has)  # in a table's header: all
-        rare = {pair for pair, n in many.items() if n <= PAIR_IN_AT_MOST}  # names, not titles
+        rare = {pair for pair, n in many.items() if n <= PAIR_IN_AT_MOST}  # not headings
         score = [sum(1 / many[pair] for pair in has & rare) for has in covered]
         order = sorted((i for i in range(len(found)) if score[i]), key=lambda i: (-score[i], i))
         named = [i for i in order if any(many[pair] <= NAMED_IN_AT_MOST for pair in covered[i])]
@@ -1663,15 +1665,15 @@ def formula_pattern(formula: str, row: int) -> str | None:
 
 
 def as_shown(cell):
-    """A cell's value as the spreadsheet shows it: 0.336 formatted 0.0% is 33.6%, 2727742.2
-    formatted #,##0.00 is 2,727,742.20, a date without a time is just the date."""
+    """A cell's value as the spreadsheet shows it: 0.336 formatted 0.0% is 33.6%, 1234567.8
+    formatted #,##0.00 is 1,234,567.80, a date without a time is just the date."""
     value = getattr(cell, "value", None)
     form = str(getattr(cell, "number_format", "") or "")
     if isinstance(value, datetime.datetime):
         return value.date().isoformat() if value.time() == datetime.time() else value.isoformat(" ")
     if isinstance(value, bool) or not isinstance(value, int | float) or form == "General":
         return value
-    form = re.sub(r'"[^"]*"|\[[^\]]*\]', "", form.split(";")[0])  # no "₱" or [Red]
+    form = re.sub(r'"[^"]*"|\[[^\]]*\]', "", form.split(";")[0])  # no "$" or [Red]
     shape = re.search(r"[#0,]*0(?:\.(0+))?(%?)", form)
     if not shape or "E" in form.upper():  # scientific, or no number in it: as it is
         return value
@@ -1829,9 +1831,9 @@ def unsaved_formulas(path: Path) -> bool:
 
 
 def word_pairs(text: str) -> set[str]:
-    """Each two words side by side, as said ("betty twin", "twin pack"), for phrase search:
+    """Each two words side by side, as said ("harbor blend", "blend coffee"), for phrase search:
     names, products and codes, not everyday phrasing ("of the"), so both must be uncommon.
-    A number and its unit also as one word, as files write sizes ("330 ml": "330ml")."""
+    A number and its unit also as one word, as files write sizes ("500 ml": "500ml")."""
     words = re.findall(r"[a-z0-9]+", (text or "").lower())
     pairs = set()
     for a, b in zip(words, words[1:], strict=False):
@@ -1842,9 +1844,12 @@ def word_pairs(text: str) -> set[str]:
     return pairs
 
 
+PICTURE = re.compile(r"(?:.+, )?picture(?: \d+)?")  # page 3, picture; slide 4, picture 2
+
+
 def is_picture(location: str) -> bool:
-    """A picture in a page, slide or document ("page 3, picture", "slide 4, picture 2")."""
-    return "picture" in location
+    """A picture in a page, slide or document, by the location it's given."""
+    return bool(PICTURE.fullmatch(location))
 
 
 def today() -> str:

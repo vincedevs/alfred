@@ -15,21 +15,22 @@ def test_numbers_in_words():
     )
 
 
-def test_big_amounts_come_with_their_words():
-    said = amounts_said("Mighty Mart leads by ₱953,646.02: ₱3,681,388.25 vs 2,727,742.23 pesos.")
+def test_big_amounts_come_with_their_words_in_their_currency():
+    said = amounts_said("Store A leads by ₱953,646.02: ₱3,681,388.25 vs 2,727,741.23 pesos.")
     assert (
         '"nine hundred fifty-three thousand, six hundred forty-six pesos and two centavos"' in said
     )
-    assert (
-        '"two million, seven hundred twenty-seven thousand, seven hundred forty-two pesos and '
-        in said
+    assert "two million, seven hundred twenty-seven thousand, seven hundred forty-one pesos" in said
+    assert '"one million, two hundred fifty thousand dollars and fifty cents"' in amounts_said(
+        "$1,250,000.50"
     )
+    assert '"twelve thousand euros"' in amounts_said("12,000 EUR")
     assert '"seventy-four thousand, five hundred thirteen"' in amounts_said("74,513 units")
-    assert "point five" in amounts_said("12,000.5 litres")
+    assert "point five" in amounts_said("12,000.5 litres")  # no currency: a plain number
 
 
 def test_phone_numbers_codes_years_and_small_prices_are_left_alone():
-    assert amounts_said("+63 966 895 2118, barcode 48057680271921, in 2026, at ₱94.06") == ""
+    assert amounts_said("+63 917 555 0142, barcode 48012345678901, in 2026, at $94.06") == ""
 
 
 def task(result: str) -> Task:
@@ -37,7 +38,7 @@ def task(result: str) -> Task:
 
 
 def test_task_results_carry_the_words_to_the_voice():
-    found = task("Total stock value is ₱2,727,742.23.")
+    found = task("Total stock value is ₱2,727,741.23.")
     assert "two million" in describe(found)["say"]
     assert "two million" in finished_note(found)
     assert "say" not in describe(task("Done."))

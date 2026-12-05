@@ -12,15 +12,15 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   and a wrong formula noticed; one that depends on the day says when it was calculated,
   one that reads another workbook says so, and errors (#DIV/0!) are kept. `.xls` goes the
   same way. Without LibreOffice, or if it fails, the formulas are read as before.
-- **Spreadsheets read as they're shown:** numbers keep their format (33.6%, 2,727,742.23,
+- **Spreadsheets read as they're shown:** numbers keep their format (33.6%, 1,234,567.80,
   dates without a midnight time), and charts are read as a table of their figures by
-  category ("sheet Sales Analysis, chart 1"), from the cells they draw, as calculated.
+  category ("sheet Sales, chart 1"), from the cells they draw, as calculated.
   Each row carries its row number, to find and cite it by, and a formula repeated down a
   column is shown once, where it starts, so thousands of copies don't crowd out the
   figures (or match every search for a word inside them).
 - **Figures a file states about itself are checked:** a dashboard total, a status column
-  or a label like "(16 hrs)" is checked against the raw data it comes from, and both are
-  given if they disagree. Ties are named, a name that fits several people is never
+  or a total written beside its own parts is checked against the raw data it comes from,
+  and both are given if they disagree. Ties are named, a name that fits several people is never
   narrowed to one, and rows matched across files say which column they matched on. The
   delegate hands sums, counts and totals to the agent.
 - **Data analysis and machine learning:** a new starter skill, `analysing-data-and-ml`:
@@ -168,26 +168,30 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   `cp skills/answering-from-documents/SKILL.md ~/.alfred/skills/skills/answering-from-documents/`
 
 ### Fixed
+- **A name said in part is passed on as said:** the names from your files that help GPT-Live
+  hear them are only some of them, and a partial name was completed from that list, so a
+  question about anyone sharing that name became a question about the one listed. The list
+  now says it's for hearing names, not completing them.
 - **Nothing is lost for sharing a page or a sheet with something else:** search kept one
-  passage per location, so the row naming "Betty Twin Pack" lost to another row of the same
-  500, and the second "Dr. Cruz" on the org chart, in the page's other passage, was never
-  seen. A page or section of up to 3,000 characters now comes whole; a big part (a sheet's
+  passage per location, so a row naming a product lost to another row of the same 500, and
+  a second person on a page, in the page's other passage, was never seen. A page or section of up to 3,000 characters now comes whole; a big part (a sheet's
   500 rows) comes passage by passage, each counting on its own. A passage naming what you
   said in full (a pair of your words few passages share) stays on top whatever the
-  re-ranker thinks, and a pair on every page ("applied intelligence") no longer counts as a
+  re-ranker thinks, and a pair printed on every page (a heading) no longer counts as a
   name. The delegate searches the files before the web, before asking what you mean, and
   before saying it isn't there; each re-rank is logged.
 - **He no longer falls asleep while his answer is coming:** your question didn't count as
   activity, so a reply that took a few seconds could meet the closing tone and be cut off
   mid-sentence. The quiet now counts from whoever spoke last.
-- **Amounts are said right:** GPT-Live read "₱2,727,742.23" in pieces, so it sounded like
-  thousands. Every figure with thousands commas in an answer or task result now reaches
-  his voice with its words ("two million, seven hundred twenty-seven thousand, ... pesos
-  and twenty-three centavos"); phone numbers, codes and years are left alone.
+- **Amounts are said right:** GPT-Live read long figures ("1,234,567.89") in pieces, so
+  millions could sound like thousands. Every figure with thousands commas in an answer or
+  task result now reaches his voice with its words, in its currency when one is written
+  (pesos, dollars, euros, pounds, yen, rupees); phone numbers, codes and years are left
+  alone.
 - **A product, branch or person named in full is found:** in a big table every passage
-  shares the header's words, so "Betty Twin Pack at 7-Eleven" found Mighty Mart's row but
-  not 7-Eleven's. Search now also ranks passages with your words side by side (rarer
-  pairs first, "330 ml" as "330ml"), counted double.
+  shares the header's words, so a product asked for at one store found the same product
+  in another store's file instead. Search now also ranks passages with your words side by
+  side (rarer pairs first, "500 ml" as "500ml"), counted double.
 - **The time is asked, not remembered:** he took the time from when the conversation
   began, so 20 minutes in he was 20 minutes out. A clock tool gives the time now.
 - **One yes per command:** a task retrying the same command after your yes isn't asked
