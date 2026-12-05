@@ -5,6 +5,8 @@ http://<this computer>.local:<ALFRED_WEB_PORT>/ while he runs. Off unless the po
     /<project>/          its static site: the first of dist/, build/, out/, public/ or the
                          project folder that has an index.html (no backend needed)
     /pages/<project>/    pages the agent made for you (reports, diffs), in .alfred/pages/
+    /files/<project>/    any other file he made in a project (a spreadsheet, a document),
+                         to open or download
     /library             the library: upload files to ask about, see their status, delete
 
 Nothing else is shared: no hidden files (a project's .env stays private) and nothing a
@@ -18,6 +20,7 @@ The code is kept in ~/.alfred/web-code; delete that file for a new one.
 import hmac
 import html
 import json
+import os
 import re
 import secrets
 import socket
@@ -36,6 +39,9 @@ from alfred.projects import Projects
 
 SITE_FOLDERS = ("dist", "build", "out", "public", ".")
 PAGES = Path(".alfred") / "pages"
+NOT_MADE = {"node_modules", "__pycache__", "dist", "build", "out"}  # installed or built
+FILES_LISTED = 30  # files he made, newest first, on the apps page
+FILES_LOOKED_AT = 5000  # per project, so a huge folder can't slow the page
 
 
 def site_folder(project: Path) -> Path | None:
@@ -146,13 +152,14 @@ class AppsPage(SimpleHTTPRequestHandler):
         if parts[:2] == ["library", "files"] and len(parts) == 3 and self.library:
             doc = self.library.get(parts[2])  # an uploaded file, for "#page=12" links
             return doc.path if doc else missing
-        pages = parts[:1] == ["pages"]
-        if pages:
+        kind = parts[0] if parts[:1] in (["pages"], ["files"]) else ""
+        if kind:
             parts = parts[1:]
         if not parts or parts[0] not in self.projects.names():
             return missing
         project = self.projects.root / parts[0]
-        root = (project / PAGES).resolve() if pages else site_folder(project)
+        roots = {"pages": project / PAGES, "files": project}
+        root = roots[kind].resolve() if kind else site_folder(project)
         if root is None or any(p.startswith(".") for p in parts[1:]):
             return missing
         real = root.joinpath(*parts[1:]).resolve()  # follows links to where they lead
@@ -219,6 +226,25 @@ def row(name: str, href: str, meta: str, status: str = "", status_class: str = "
     )
 
 
+def made_files(project: Path) -> list[Path]:
+    """The files Alfred made in a project: not hidden, installed or built."""
+    found = []
+    for folder, folders, files in os.walk(project):
+        folders[:] = [f for f in folders if not f.startswith(".") and f not in NOT_MADE]
+        found += [Path(folder, f) for f in files if not f.startswith(".")]
+        if len(found) >= FILES_LOOKED_AT:
+            break
+    return found
+
+
+def size_text(size: float) -> str:
+    for unit in ("bytes", "KB", "MB"):
+        if size < 1024:
+            return f"{size:.0f} {unit}"
+        size /= 1024
+    return f"{size:.0f} GB"
+
+
 def page_title(page: Path) -> str:
     """A page's own <title>, else its file name in words."""
     found = re.search(r"<title>(.*?)</title>", page.read_text(errors="replace")[:4000], re.S)
@@ -227,6 +253,7 @@ def page_title(page: Path) -> str:
 
 NO_APPS = "No apps running. Ask him to build one and start it."
 NO_PAGES = "No pages yet: reports and answers appear here."
+NO_FILES = "No files yet: spreadsheets, documents and code he makes appear here."
 
 
 def index_page(projects: Projects, apps: Apps, library: Library | None) -> str:
@@ -235,13 +262,21 @@ def index_page(projects: Projects, apps: Apps, library: Library | None) -> str:
             "running" if a["status"] == "running" else "stopped")
         for a in apps.list()
     ]  # fmt: skip
-    sites, pages = [], []
+    sites, pages, made = [], [], []
     for name in projects.names():
+        project = projects.root / name
+        made += [(f.stat().st_mtime, name, f.relative_to(project), f) for f in made_files(project)]
         if site_folder(projects.root / name):
             sites.append(row(name, f"/{name}/", f"Static site, from the {name} project"))
         for page in sorted((projects.root / name / PAGES).glob("*.html"), reverse=True):
             when = time.strftime("%d %b, %H:%M", time.localtime(page.stat().st_mtime))
             pages.append(row(page_title(page), f"/pages/{name}/{page.name}", f"{name}, {when}"))
+    files = [
+        row(str(rel), f"/files/{name}/{rel.as_posix()}",
+            f"{name}, {time.strftime('%d %b, %H:%M', time.localtime(when))}, "
+            f"{size_text(path.stat().st_size)}")
+        for when, name, rel, path in sorted(made, key=lambda m: m[0], reverse=True)[:FILES_LISTED]
+    ]  # fmt: skip
     shelf = ""
     if library is not None:
         docs = library.documents()
@@ -249,11 +284,12 @@ def index_page(projects: Projects, apps: Apps, library: Library | None) -> str:
         count = f"{len(docs)} file{'s' * (len(docs) != 1)}, {ready} ready" if docs else "empty"
         shelf = f"<h2>The library</h2>{rows([row('Files to ask about', '/library', count)], '')}"
     body = (
-        "<h1>What Alfred built</h1><p class=lead>The apps Alfred is running, the sites and "
-        "pages he has made for you, and the files you have given him.</p>"
+        "<h1>What Alfred built</h1><p class=lead>The apps Alfred is running, the sites, "
+        "pages and files he has made for you, and the files you have given him.</p>"
         f"<h2>Running now</h2>{rows(running, NO_APPS)}"
         f"<h2>Sites</h2>{rows(sites, 'No sites yet.')}"
         f"<h2>Pages he made for you</h2>{rows(pages[:30], NO_PAGES)}"
+        f"<h2>Files he made</h2>{rows(files, NO_FILES)}"
         f"{shelf}"
     )
     return layout("Alfred", "/", body)
@@ -353,7 +389,8 @@ class WebShare:
         return (
             f"\n\n## The apps page\nWhat Alfred built is listed at {self.address} (or "
             f"{self.ip_address}) on the user's network: static sites at <address><project>/, "
-            "pages at <address>pages/<project>/<file>, the user's files to ask about at "
+            "pages at <address>pages/<project>/<file>, any other file he made at "
+            "<address>files/<project>/<path in the project>, the user's files to ask about at "
             f"<address>library.{code}"
         )
 

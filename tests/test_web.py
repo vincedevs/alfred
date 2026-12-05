@@ -1,5 +1,5 @@
-"""The apps page: each project's static site and pages, the running apps, and nothing
-else; only when turned on."""
+"""The apps page: each project's static site, pages and files, the running apps, and
+nothing else; only when turned on."""
 
 import json
 import os
@@ -58,6 +58,12 @@ def test_serves_sites_and_pages_and_nothing_else(tmp_path):
         )
         assert "/empty/" not in index  # a project with nothing to open isn't listed
         assert fetch(web, "/flappy-bird/src.py")[0] == 404  # only the site folder
+        assert fetch(web, "/files/flappy-bird/src.py") == (200, "print('source')")  # a file he made
+        assert "/files/flappy-bird/src.py" in index and "Files he made" in index
+        assert "/files/flappy-bird/dist/" not in index  # built, not made: it's the site
+        assert "/files/flappy-bird/.env" not in index
+        assert fetch(web, "/files/flappy-bird/.env")[0] == 404  # never hidden files
+        assert fetch(web, "/files/flappy-bird/dist/sneaky.txt")[0] == 404  # nor links out
         assert fetch(web, "/notes/.env")[0] == 404  # never hidden files
         assert fetch(web, "/flappy-bird/sneaky.txt")[0] == 404  # links out are refused
         assert fetch(web, "/flappy-bird/../../secret.txt")[0] == 404

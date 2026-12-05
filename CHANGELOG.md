@@ -168,6 +168,10 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   `cp skills/answering-from-documents/SKILL.md ~/.alfred/skills/skills/answering-from-documents/`
 
 ### Fixed
+- **Files Alfred makes show on the apps page:** it listed only web pages and sites, so a
+  spreadsheet, document or script he made in a project couldn't be found. A "Files he made"
+  section now lists them, newest first, to open or download (never hidden, installed or
+  built files), and he says the file's name when he's done.
 - **A name said in part is passed on as said:** the names from your files that help GPT-Live
   hear them are now given as separate words, without titles or initials, so a surname said
   alone isn't completed to whichever person the list held; and when the passages fit a

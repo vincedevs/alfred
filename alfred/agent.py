@@ -273,7 +273,9 @@ class Agent:
             + config.context_text()
             + self._about_user()
             + f"\n\n## Where you are\nProject: {project}, folder {folder}. Skills folder: "
-            f"{self.skills.folder}. Pages to show the user go in {folder}/.alfred/pages/."
+            f"{self.skills.folder}. Pages to show the user go in {folder}/.alfred/pages/; "
+            "any other file you make (a spreadsheet, a document) goes in the project folder, "
+            "where the apps page lists it to download. Say its name when you're done."
             + (self.library.contents_text() if self.library else "")
             + (self._memory.lessons_text(project) if self._memory else "")
             + self.projects.instructions(project)
