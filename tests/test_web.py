@@ -38,6 +38,7 @@ def test_serves_sites_and_pages_and_nothing_else(tmp_path):
     (game / "dist").mkdir()
     (game / "dist" / "index.html").write_text("<h1>Flappy</h1>")
     (game / "src.py").write_text("print('source')")  # not in the site folder
+    (game / "Price check #1.md").write_text("₱94.06")  # a name a link must escape
     (game / ".env").write_text("KEY=1")
     os.symlink(tmp_path / "secret.txt", game / "dist" / "sneaky.txt")  # a trick
     (game / ".alfred" / "pages").mkdir(parents=True)
@@ -59,6 +60,8 @@ def test_serves_sites_and_pages_and_nothing_else(tmp_path):
         assert "/empty/" not in index  # a project with nothing to open isn't listed
         assert fetch(web, "/flappy-bird/src.py")[0] == 404  # only the site folder
         assert fetch(web, "/files/flappy-bird/src.py") == (200, "print('source')")  # a file he made
+        assert "/files/flappy-bird/Price%20check%20%231.md" in index  # names as links
+        assert fetch(web, "/files/flappy-bird/Price%20check%20%231.md") == (200, "₱94.06")
         assert "/files/flappy-bird/src.py" in index and "Files he made" in index
         assert "/files/flappy-bird/dist/" not in index  # built, not made: it's the site
         assert "/files/flappy-bird/.env" not in index

@@ -15,7 +15,7 @@ def commits(root):
 
 STARTERS = [
     "analysing-data-and-ml", "answering-from-documents", "deep-research",
-    "publishing-a-website", "writing-skills",
+    "editing-office-files", "publishing-a-website", "writing-skills",
 ]  # fmt: skip
 
 
@@ -24,9 +24,11 @@ def test_skills_start_with_the_starter_skills(tmp_path):
     manifest = json.loads((skills.root / ".claude-plugin" / "plugin.json").read_text())
     assert manifest["name"] == "alfred"
     assert [s["name"] for s in skills.list()] == STARTERS
-    assert "teaches you" in skills.list()[4]["use_when"]
-    assert "research" in skills.list()[2]["use_when"]
-    assert "machine-learning" in skills.list()[0]["use_when"]
+    use_when = {s["name"]: s["use_when"] for s in skills.list()}
+    assert "teaches you" in use_when["writing-skills"]
+    assert "research" in use_when["deep-research"]
+    assert "machine-learning" in use_when["analysing-data-and-ml"]
+    assert "PDF" in use_when["editing-office-files"]
     assert len(commits(skills.root)) == 1
     Skills(skills.root)  # opening it again changes nothing
     assert len(commits(skills.root)) == 1

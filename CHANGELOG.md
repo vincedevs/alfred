@@ -5,6 +5,14 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 ## 1.2.0
 
 ### Added
+- **Editing office files skill:** how to change, fix or make Word, PowerPoint, Excel and PDF
+  files so they open cleanly: a copy, never the user's file; only what was asked; the file
+  edited, never rebuilt from its text; formulas kept live; PDFs made through LibreOffice,
+  whose fonts have ₱ (the basic PDF fonts draw it as a box). Its check, run before he says
+  it's done, opens the file with LibreOffice, finds characters drawn as boxes and saves a
+  picture of each page to look at; for a spreadsheet it adds the `_xlfn.` prefix Excel needs
+  for newer functions (without it Excel shows `#NAME?`), recalculates the file, lists every
+  error cell and what changed against the original.
 - **Spreadsheets made by scripts are worked out:** a workbook whose formulas have no saved
   results (written by openpyxl or another program that doesn't calculate) is recalculated
   by LibreOffice when it's added, on a copy; the file itself isn't changed. Every formula
@@ -171,7 +179,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 - **Files Alfred makes show on the apps page:** it listed only web pages and sites, so a
   spreadsheet, document or script he made in a project couldn't be found. A "Files he made"
   section now lists them, newest first, to open or download (never hidden, installed or
-  built files), and he says the file's name when he's done.
+  built files), any name opening from its link (spaces and `#` too), and he says the file's
+  name when he's done.
 - **A name said in part is passed on as said:** the names from your files that help GPT-Live
   hear them are now given as separate words, without titles or initials, so a surname said
   alone isn't completed to whichever person the list held; and when the passages fit a

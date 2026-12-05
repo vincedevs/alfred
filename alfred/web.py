@@ -29,7 +29,7 @@ import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from loguru import logger
 
@@ -270,9 +270,11 @@ def index_page(projects: Projects, apps: Apps, library: Library | None) -> str:
             sites.append(row(name, f"/{name}/", f"Static site, from the {name} project"))
         for page in sorted((projects.root / name / PAGES).glob("*.html"), reverse=True):
             when = time.strftime("%d %b, %H:%M", time.localtime(page.stat().st_mtime))
-            pages.append(row(page_title(page), f"/pages/{name}/{page.name}", f"{name}, {when}"))
+            pages.append(
+                row(page_title(page), quote(f"/pages/{name}/{page.name}"), f"{name}, {when}")
+            )
     files = [
-        row(str(rel), f"/files/{name}/{rel.as_posix()}",
+        row(str(rel), quote(f"/files/{name}/{rel.as_posix()}"),
             f"{name}, {time.strftime('%d %b, %H:%M', time.localtime(when))}, "
             f"{size_text(path.stat().st_size)}")
         for when, name, rel, path in sorted(made, key=lambda m: m[0], reverse=True)[:FILES_LISTED]
