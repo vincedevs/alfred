@@ -257,3 +257,20 @@ def test_a_name_said_in_full_finds_its_row_among_rows_alike(tmp_path):
         assert "Betty Twin Pack" in found[0]["passage"]  # a name said in full stays on top
 
     with_library(tmp_path, body)
+
+
+def test_a_short_page_comes_whole_so_nothing_on_it_is_missed(tmp_path):
+    page = (
+        "Vice Chancellor for Academic Affairs: Dr. Helena M. Cruz, Learning Sciences. "
+        + "The schools report to the vice chancellors and meet every term. " * 25
+        + "Chair of Quantitative Methods: Dr. Anders J. Cruz, Biostatistics."
+    )
+
+    async def body(library):
+        await ready(library, "org.pdf", pdf_bytes(tmp_path, [page]))
+        assert len(library._sql("SELECT rowid FROM chunks")) > 1  # the page is two chunks
+        found = await library.search("Dr. Helena M. Cruz title", words="Doctor Cruz")
+        assert "Helena" in found[0]["passage"] and "Anders" in found[0]["passage"]
+        assert [hit["location"] for hit in found].count("page 1") == 1  # given once
+
+    with_library(tmp_path, body)

@@ -168,12 +168,15 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
   `cp skills/answering-from-documents/SKILL.md ~/.alfred/skills/skills/answering-from-documents/`
 
 ### Fixed
-- **A row in a big table is never thrown away for its neighbours:** search kept one passage
-  per location, and 500 rows of a sheet are one location, so the row that named the product
-  ("Betty Twin Pack") lost to another row of the same part. Every passage of a table now
-  counts on its own, and a passage naming what you said in full (a pair of your words few
-  passages share) stays on top whatever the re-ranker thinks. The delegate also searches the
-  files before the web, before asking what you mean, and before saying it isn't there.
+- **Nothing is lost for sharing a page or a sheet with something else:** search kept one
+  passage per location, so the row naming "Betty Twin Pack" lost to another row of the same
+  500, and the second "Dr. Cruz" on the org chart, in the page's other passage, was never
+  seen. A page or section of up to 3,000 characters now comes whole; a big part (a sheet's
+  500 rows) comes passage by passage, each counting on its own. A passage naming what you
+  said in full (a pair of your words few passages share) stays on top whatever the
+  re-ranker thinks, and a pair on every page ("applied intelligence") no longer counts as a
+  name. The delegate searches the files before the web, before asking what you mean, and
+  before saying it isn't there; each re-rank is logged.
 - **He no longer falls asleep while his answer is coming:** your question didn't count as
   activity, so a reply that took a few seconds could meet the closing tone and be cut off
   mid-sentence. The quiet now counts from whoever spoke last.

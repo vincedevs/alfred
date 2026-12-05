@@ -103,6 +103,10 @@ RECORD_FILES = ROWS | {".log", ".tsv", ".jsonl"}  # rows and lines, not prose
 RECORDS_FROM_MB = 10  # such a file this big is records: found by keyword, never embedded
 # (a 1 GB log is a million lines: hours of embedding and about $40, for lines that keyword
 # search and find_text already find exactly)
+WHOLE_PART_AT_MOST = 3000  # characters: a page or section this short is given whole, so
+# what's on it isn't missed for being on its other chunk ("Dr. Cruz" is two people)
+PAIR_IN_AT_MOST = 10  # passages a pair is in, at most, to count: "applied intelligence",
+# on every page's heading, names nothing
 NAMED_IN_AT_MOST = 3  # passages a pair of the user's words is in, at most, to name something
 NAMED_KEPT = 2  # passages naming it, kept first whatever the re-ranker thinks
 PHRASE_WEIGHT = 2.0  # words side by side as the user said them: the surest match there is
@@ -1173,15 +1177,26 @@ class Library:
         for ranking, weight in ranked:
             for rank, rowid in enumerate(ranking):
                 scores[rowid] = scores.get(rowid, 0) + weight / (FUSION_K + rank + 1)
-        wanted = RERANK_AT_MOST if self._reranker else limit
+        wanted = RERANK_AT_MOST if self._reranker else limit * 3  # some share a page
         rows = await asyncio.to_thread(self._best_rows, scores, wanted)
         rows = await self._reranked(query, rows)
         kept = set(named[:NAMED_KEPT])  # the re-ranker reads tables of figures poorly
         rows = [r for r in rows if r["rowid"] in kept] + [r for r in rows if r["rowid"] not in kept]
-        found = []
-        for row in rows[:limit]:
+        found, given = [], set()
+        for row in rows:
             document_name, location = row["label"].split(" › ", 1)
-            found.append({"document": document_name, "location": location, "passage": row["text"]})
+            passage, place = row["text"], row["rowid"]
+            part = self._sql(
+                "SELECT text FROM parts WHERE doc_id = ? AND ord = ?", (row["doc_id"], row["ord"])
+            )
+            if part and len(part[0][0]) <= WHOLE_PART_AT_MOST:  # a page or section: all of it
+                passage, place = part[0][0], (row["doc_id"], row["ord"])
+            if place in given:
+                continue
+            given.add(place)
+            found.append({"document": document_name, "location": location, "passage": passage})
+            if len(found) == limit:
+                break
         return found
 
     async def _reranked(self, query: str, rows: list) -> list:
@@ -1273,22 +1288,17 @@ class Library:
             after = rows[-1]["rowid"]
 
     def _best_rows(self, scores: dict[int, float], wanted: int) -> list:
-        """The best-scored chunks, one per location (the best one), since a page's chunks
-        overlap; but every chunk of a table, as each holds rows of its own (500 rows are one
-        location)."""
+        """The best-scored chunks. Each counts on its own: a page's chunks overlap by only a
+        little, so the next one holds other names and rows ("Dr. Cruz" is two people, on
+        two chunks of one page), and 500 rows of a sheet are one location."""
         rows, seen = [], set()
         for rowid in sorted(scores, key=scores.get, reverse=True):
             row = self._sql(
                 "SELECT rowid, doc_id, ord, label, text FROM chunks WHERE rowid = ?", (rowid,)
             )
-            if not row:
+            if not row or row[0]["text"] in seen:
                 continue
-            place = (row[0]["doc_id"], row[0]["ord"])
-            if TABLE_RULE.search(row[0]["text"]):
-                place += (rowid,)
-            if place in seen:
-                continue
-            seen.add(place)
+            seen.add(row[0]["text"])
             rows.append(row[0])
             if len(rows) == wanted:
                 break
@@ -1336,8 +1346,9 @@ class Library:
             said = f" {' '.join(re.findall(r'[a-z0-9]+', row['text'].lower()))} "
             covered.append({pair for pair in pairs if f" {pair} " in said})
         many = Counter(pair for has in covered for pair in has)  # in a table's header: all
-        score = [sum(1 / many[pair] for pair in has) for has in covered]  # rare pairs count
-        order = sorted(range(len(found)), key=lambda i: (-score[i], i))
+        rare = {pair for pair, n in many.items() if n <= PAIR_IN_AT_MOST}  # names, not titles
+        score = [sum(1 / many[pair] for pair in has & rare) for has in covered]
+        order = sorted((i for i in range(len(found)) if score[i]), key=lambda i: (-score[i], i))
         named = [i for i in order if any(many[pair] <= NAMED_IN_AT_MOST for pair in covered[i])]
         return [found[i]["rowid"] for i in order[:FOUND_EACH_WAY]], [
             found[i]["rowid"] for i in named
