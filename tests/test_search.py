@@ -235,12 +235,25 @@ def test_a_name_said_in_full_finds_its_row_among_rows_alike(tmp_path):
         ]  # fmt: skip
         rows[640] = "SKU-641,Betty Twin Pack,Betty,Personal Care,94.06,68.53"
         await ready(library, "store.csv", (header + "\n".join(rows)).encode())
-        first = library._by_phrase(word_pairs("Betty Twin Pack"), None, [])[0]
+        ranked, named = library._by_phrase(word_pairs("Betty Twin Pack"), None, [])
+        first = ranked[0]
+        assert named[0] == first  # and it names the product: kept first above a re-ranker
         text = library._sql("SELECT text FROM chunks WHERE rowid = ?", (first,))[0][0]
         assert "Betty Twin Pack" in text  # first, over rows that have the words apart
         found = await library.search(
             "unit price of the product named Betty Twin Pack", words="Betty Twin Pack"
         )
         assert "Betty Twin Pack" in found[0]["passage"]
+        whole = await library.search("Personal Care unit price", limit=8)  # one location,
+        assert len({hit["passage"] for hit in whole}) > 1  # rows 2-501: its chunks all count
+
+        async def contrary(query, texts):  # a re-ranker that gets it backwards
+            return [float(i) for i in range(len(texts))]
+
+        library._reranker = contrary
+        found = await library.search(
+            "unit price of the product named Betty Twin Pack", words="Betty Twin Pack"
+        )
+        assert "Betty Twin Pack" in found[0]["passage"]  # a name said in full stays on top
 
     with_library(tmp_path, body)

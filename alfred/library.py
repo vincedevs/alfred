@@ -103,6 +103,8 @@ RECORD_FILES = ROWS | {".log", ".tsv", ".jsonl"}  # rows and lines, not prose
 RECORDS_FROM_MB = 10  # such a file this big is records: found by keyword, never embedded
 # (a 1 GB log is a million lines: hours of embedding and about $40, for lines that keyword
 # search and find_text already find exactly)
+NAMED_IN_AT_MOST = 3  # passages a pair of the user's words is in, at most, to name something
+NAMED_KEPT = 2  # passages naming it, kept first whatever the re-ranker thinks
 PHRASE_WEIGHT = 2.0  # words side by side as the user said them: the surest match there is
 RECORDS_WEIGHT = 0.5  # records count half in a search of every file, so documents lead
 FOUND_EACH_WAY = 40  # candidates from each search before the rankings are merged
@@ -381,9 +383,9 @@ class Library:
             return ""
         intro = (
             "\n\n## The user's files (the library)\nQuestions these may answer, even when "
-            "the user doesn't mention a file, are answered from them first."
-            + (f" {waiting}." if (waiting := self.waiting_text()) else "")
-            + "\n"
+            "the user doesn't mention a file, are answered from them first: search them "
+            "before the web, before asking what the user means, and before saying it isn't "
+            "there." + (f" {waiting}." if (waiting := self.waiting_text()) else "") + "\n"
         )
         if len(docs) <= LISTED_IN_PROMPTS:
             return intro + "\n".join(
@@ -1155,8 +1157,9 @@ class Library:
         # (ranking, weight): with every file searched, documents and records are searched
         # apart, so a million log lines can't push the documents out of the candidates
         ranked = [(await asyncio.to_thread(self._by_keyword, keywords, doc, records), 1.0)]
+        named: list[int] = []  # passages with a rare pair of the user's words: kept on top
         if pairs := word_pairs(words or query):  # the user's own: "Betty Twin Pack", "AI 406"
-            found = await asyncio.to_thread(self._by_phrase, pairs, doc, records)
+            found, named = await asyncio.to_thread(self._by_phrase, pairs, doc, records)
             ranked.append((found, PHRASE_WEIGHT))
         if records:
             found = await asyncio.to_thread(self._by_keyword, keywords, None, records, True)
@@ -1173,6 +1176,8 @@ class Library:
         wanted = RERANK_AT_MOST if self._reranker else limit
         rows = await asyncio.to_thread(self._best_rows, scores, wanted)
         rows = await self._reranked(query, rows)
+        kept = set(named[:NAMED_KEPT])  # the re-ranker reads tables of figures poorly
+        rows = [r for r in rows if r["rowid"] in kept] + [r for r in rows if r["rowid"] not in kept]
         found = []
         for row in rows[:limit]:
             document_name, location = row["label"].split(" › ", 1)
@@ -1185,6 +1190,7 @@ class Library:
         if not self._reranker or len(rows) < 2:
             return rows
         texts = [f"{row['label']}\n{row['text']}" for row in rows]
+        started = time.monotonic()
         try:
             scores = await asyncio.wait_for(self._reranker(query, texts), RERANK_SECONDS)
         except Exception as error:  # TimeoutError too
@@ -1193,6 +1199,8 @@ class Library:
         if len(scores) != len(rows):
             logger.warning("Library: the re-ranker scored the wrong number of passages")
             return rows
+        took = time.monotonic() - started
+        logger.info(f"Library: re-ranked {len(rows)} passages in {took:.1f} s")
         order = sorted(range(len(rows)), key=lambda i: -scores[i])
         return [rows[i] for i in order]
 
@@ -1265,13 +1273,22 @@ class Library:
             after = rows[-1]["rowid"]
 
     def _best_rows(self, scores: dict[int, float], wanted: int) -> list:
-        """The best-scored chunks, one per location (the best one)."""
+        """The best-scored chunks, one per location (the best one), since a page's chunks
+        overlap; but every chunk of a table, as each holds rows of its own (500 rows are one
+        location)."""
         rows, seen = [], set()
         for rowid in sorted(scores, key=scores.get, reverse=True):
-            row = self._sql("SELECT doc_id, ord, label, text FROM chunks WHERE rowid = ?", (rowid,))
-            if not row or (row[0]["doc_id"], row[0]["ord"]) in seen:
+            row = self._sql(
+                "SELECT rowid, doc_id, ord, label, text FROM chunks WHERE rowid = ?", (rowid,)
+            )
+            if not row:
                 continue
-            seen.add((row[0]["doc_id"], row[0]["ord"]))
+            place = (row[0]["doc_id"], row[0]["ord"])
+            if TABLE_RULE.search(row[0]["text"]):
+                place += (rowid,)
+            if place in seen:
+                continue
+            seen.add(place)
             rows.append(row[0])
             if len(rows) == wanted:
                 break
@@ -1297,11 +1314,14 @@ class Library:
         args += [doc.id] if doc else list(records)
         return [row[0] for row in self._sql(sql, [*args, FOUND_EACH_WAY])]
 
-    def _by_phrase(self, pairs: set[str], doc: Document | None, records: list[str]) -> list[int]:
+    def _by_phrase(
+        self, pairs: set[str], doc: Document | None, records: list[str]
+    ) -> tuple[list[int], list[int]]:
         """Passages with the words side by side, those with the most of the rarer pairs
         first (the whole name over a passage that repeats one part of it, a row's own name
         over the header every row shares), then by keyword score: a product, branch or
-        person named in full outranks passages that only share its common words."""
+        person named in full outranks passages that only share its common words. Also the
+        passages that name it: those with a pair found in few passages ("betty twin")."""
         marks = ",".join("?" * len(records))
         where = " AND doc_id = ?" if doc else f" AND doc_id NOT IN ({marks})" if records else ""
         sql = (
@@ -1318,7 +1338,10 @@ class Library:
         many = Counter(pair for has in covered for pair in has)  # in a table's header: all
         score = [sum(1 / many[pair] for pair in has) for has in covered]  # rare pairs count
         order = sorted(range(len(found)), key=lambda i: (-score[i], i))
-        return [found[i]["rowid"] for i in order[:FOUND_EACH_WAY]]
+        named = [i for i in order if any(many[pair] <= NAMED_IN_AT_MOST for pair in covered[i])]
+        return [found[i]["rowid"] for i in order[:FOUND_EACH_WAY]], [
+            found[i]["rowid"] for i in named
+        ]
 
     async def _by_meaning(self, query: str, doc: Document | None) -> list[int]:
         (vector,) = await self._embedder([query])
